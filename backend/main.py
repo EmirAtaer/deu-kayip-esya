@@ -1,4 +1,6 @@
-from fastapi import FastAPI
+import random
+import string
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
@@ -24,6 +26,14 @@ class ItemRequest(BaseModel):
     color: str      # Örn: Siyah, Beyaz, Mavi
     owner_or_desk: str
 
+class DeliverRequest(BaseModel):
+    delivery_code: str
+
+def generate_delivery_code() -> str:
+    chars = string.ascii_uppercase + string.digits
+    suffix = "".join(random.choices(chars, k=4))
+    return f"DEU-{suffix}"
+
 def calculate_score(lost: dict, found: dict) -> int:
     if lost["category"] != found["category"]:
         return 0
@@ -36,13 +46,26 @@ def calculate_score(lost: dict, found: dict) -> int:
 
 @app.post("/lost-reports")
 def create_lost_report(item: ItemRequest):
-    record = {"id": len(lost_reports) + 1, **item.dict(), "status": "OPEN"}
+    code = generate_delivery_code()
+    while any(r["delivery_code"] == code for r in lost_reports):
+        code = generate_delivery_code()
+
+    record = {
+        "id": len(lost_reports) + 1,
+        **item.model_dump(),
+        "delivery_code": code,
+        "status": "OPEN",
+    }
     lost_reports.append(record)
     return {"message": "Kayıp talebi açıldı", "data": record}
 
+@app.get("/lost-reports")
+def get_lost_reports():
+    return lost_reports
+
 @app.post("/found-items")
 def create_found_item(item: ItemRequest):
-    record = {"id": len(found_items) + 1, **item.dict(), "status": "AT_DESK"}
+    record = {"id": len(found_items) + 1, **item.model_dump(), "status": "AT_DESK"}
     found_items.append(record)
 
     # Yeni buluntu girilince açık kayıp talepleriyle eşleştir
@@ -64,6 +87,18 @@ def create_found_item(item: ItemRequest):
                 new_matches.append(match)
 
     return {"message": "Buluntu envantere eklendi", "data": record, "matches": new_matches}
+
+@app.post("/lost-reports/{report_id}/deliver")
+def deliver_lost_report(report_id: int, payload: DeliverRequest):
+    for lost in lost_reports:
+        if lost["id"] == report_id:
+            if lost["status"] == "DELIVERED":
+                raise HTTPException(status_code=400, detail="Bu kayıp talebi zaten teslim edildi.")
+            if lost["delivery_code"] != payload.delivery_code.strip().upper():
+                raise HTTPException(status_code=400, detail="Teslim kodu hatalı!")
+            lost["status"] = "DELIVERED"
+            return {"message": "Eşya başarıyla teslim edildi.", "data": lost}
+    raise HTTPException(status_code=404, detail="Kayıp talebi bulunamadı.")
 
 @app.get("/dashboard")
 def get_dashboard():
