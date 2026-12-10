@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <title>DEÜ Kayıp-Buluntu Sistemi</title>
+  <style>
+    body { font-family: sans-serif; max-width: 900px; margin: 20px auto; padding: 0 15px; background: #f5f7fa; }
+    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+    .card { background: white; padding: 15px; border-radius: 8px; box-shadow: 0 2px 5px rgba(0,0,0,0.08); }
+    input, select, button { width: 100%; padding: 8px; margin: 6px 0; box-sizing: border-box; }
+    button { background: #004a99; color: white; border: none; border-radius: 4px; cursor: pointer; font-weight: bold; }
+    .match-box { background: #e6f4ea; border-left: 4px solid #1e8e3e; padding: 10px; margin-top: 10px; }
+  </style>
+</head>
+<body>
+  <h2>DEÜ Kampüs Kayıp-Buluntu Eşleştirme Paneli</h2>
+
+  <div class="grid">
+    <!-- ÖĞRENCİ KAYIP TALEBİ -->
+    <div class="card">
+      <h3>1. Öğrenci: Kayıp Talebi Aç</h3>
+      <input id="l_title" placeholder="Eşya adı (Örn: JBL Kulaklık)" />
+      <select id="l_cat"><option>Kulaklık</option><option>Cüzdan</option><option>Öğrenci Kartı</option><option>Şarj Aleti</option></select>
+      <select id="l_loc"><option>İİBF</option><option>Merkez Kütüphane</option><option>Yemekhane</option></select>
+      <select id="l_col"><option>Siyah</option><option>Beyaz</option><option>Mavi</option></select>
+      <input id="l_user" placeholder="Öğrenci Adı / No" />
+      <button onclick="sendItem('lost-reports', 'l')">Kayıp Talebi Oluştur</button>
+    </div>
+
+    <!-- GÜVENLİK BULUNTU KAYDI -->
+    <div class="card">
+      <h3>2. Güvenlik: Buluntu Kaydı Gir</h3>
+      <input id="f_title" placeholder="Bulunan eşya (Örn: Siyah Kulaklık)" />
+      <select id="f_cat"><option>Kulaklık</option><option>Cüzdan</option><option>Öğrenci Kartı</option><option>Şarj Aleti</option></select>
+      <select id="f_loc"><option>İİBF</option><option>Merkez Kütüphane</option><option>Yemekhane</option></select>
+      <select id="f_col"><option>Siyah</option><option>Beyaz</option><option>Mavi</option></select>
+      <input id="f_user" placeholder="Teslim Noktası (Örn: İİBF Danışma)" />
+      <button onclick="sendItem('found-items', 'f')">Envantere Ekle ve Eşleştir</button>
+    </div>
+  </div>
+
+  <div class="card" style="margin-top:20px;">
+    <h3>Otomatik Eşleşmeler (70+ Puan)</h3>
+    <div id="matches">Henüz eşleşme yok.</div>
+  </div>
+
+  <script>
+    const API = "http://127.0.0.1:8000";
+
+    async function sendItem(endpoint, p) {
+      const body = {
+        title: document.getElementById(p + "_title").value,
+        category: document.getElementById(p + "_cat").value,
+        location: document.getElementById(p + "_loc").value,
+        color: document.getElementById(p + "_col").value,
+        owner_or_desk: document.getElementById(p + "_user").value,
+      };
+      await fetch(`${API}/${endpoint}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      loadDashboard();
+    }
+
+    async function loadDashboard() {
+      const res = await fetch(`${API}/dashboard`);
+      const data = await res.json();
+      const box = document.getElementById("matches");
+      if (!data.matches.length) { box.innerHTML = "Henüz eşleşme yok."; return; }
+      box.innerHTML = data.matches.map(m =>
+        `<div class="match-box"><b>%${m.score} Eşleşme!</b> Öğrenci: <b>${m.student}</b> (${m.lost_title}) ↔ Güvenlik: <b>${m.desk}</b> (${m.found_title})</div>`
+      ).join("");
+    }
+  </script>
+</body>
+</html>
