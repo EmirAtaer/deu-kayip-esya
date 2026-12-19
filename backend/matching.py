@@ -7,11 +7,12 @@ from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
 
-MATCHING_ALGORITHM_VERSION = 5
+MATCHING_ALGORITHM_VERSION = 2
 WEIGHTS = {
-    "visual": 40,
+    "visual": 35,
     "category": 20,
     "color": 5,
+    "material": 5,
     "features": 5,
     "location": 15,
     "time": 15,
@@ -216,6 +217,10 @@ def score_match(
     color_points, color_available, color_status = _color_score(
         getattr(lost, "color", None), getattr(found, "color", None)
     )
+    material_left = getattr(lost, "material", None)
+    material_right = getattr(found, "material", None)
+    material_available = bool(normalize_text(material_left) and normalize_text(material_right))
+    material_points = _text_similarity(material_left, material_right) if material_available else 0
     features_left = getattr(lost, "features", None) or getattr(lost, "description", None)
     features_right = getattr(found, "features", None) or getattr(found, "description", None)
     features_available = bool(normalize_text(features_left) and normalize_text(features_right))
@@ -242,6 +247,10 @@ def score_match(
             category_status,
         ),
         "color": _criterion(color_points, WEIGHTS["color"], color_available, color_status),
+        "material": _criterion(
+            material_points, WEIGHTS["material"], material_available,
+            "missing" if not material_available else "matched" if material_points == WEIGHTS["material"] else "partial" if material_points else "mismatch",
+        ),
         "features": _criterion(
             features_points, WEIGHTS["features"], features_available,
             "missing" if not features_available else "matched" if features_points == WEIGHTS["features"] else "partial" if features_points else "mismatch",
@@ -253,7 +262,8 @@ def score_match(
     raw_score = sum(int(item["score"]) for item in breakdown.values())
     available_weight = sum(int(item["max"]) for item in breakdown.values() if item["available"])
     coverage = round(available_weight)
-    score = raw_score if category_compatible else 0
+    normalized_score = round(raw_score * 100 / available_weight) if available_weight else 0
+    score = normalized_score if category_compatible else 0
     confidence = confidence_level(coverage)
     level = match_level(score)
     missing = [key for key, item in breakdown.items() if not item["available"]]

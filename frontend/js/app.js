@@ -232,7 +232,7 @@ async function renderStudentDashboard() {
     </section>
     <section class="stats-grid" aria-label="Özet istatistikler">
       ${statCard("Açık kayıp ilanım", dashboard.lostCount, "file", "blue")}
-      ${statCard("Eşleşme çifti", dashboard.matchCount, "sparkle")}
+      ${statCard("Olası eşleşme", dashboard.matchCount, "sparkle")}
       ${statCard("Bekleyen teslim", dashboard.claimCount, "clock", "amber")}
       ${statCard("Aktif buluntu ilanı", dashboard.foundCount, "box", "green")}
     </section>
@@ -262,7 +262,7 @@ async function renderStaffDashboard() {
     </section>
     <section class="stats-grid" aria-label="Özet istatistikler">
       ${statCard("Aktif buluntu ilanı", dashboard.foundCount, "box", "green")}
-      ${statCard("Eşleşme çifti", dashboard.matchCount, "sparkle")}
+      ${statCard("Olası eşleşme", dashboard.matchCount, "sparkle")}
       ${statCard("Bekleyen teslim talebi", dashboard.claimCount, "clock", "amber")}
       ${statCard("Açık kayıp ilanı", dashboard.lostCount, "file", "blue")}
     </section>
@@ -306,7 +306,6 @@ function itemCard(item, options = {}) {
   const action = options.action || "view-found";
   const date = item.foundAt || item.lostAt;
   const canView = options.canView !== false;
-  const canDelete = options.deleteAction && ["OPEN", "ACTIVE"].includes(item.status);
   return `
     <article class="item-card">
       ${itemArt(item)}
@@ -317,7 +316,7 @@ function itemCard(item, options = {}) {
           <span>${icon("pin")} ${escapeHtml(item.faculty || item.location)}</span>
           <span>${icon("calendar")} ${formatDate(date)}</span>
         </div>
-        ${canView || canDelete ? `<div class="item-actions">${canView ? `<button type="button" class="button button-secondary button-sm button-full" data-action="${action}" data-id="${item.id}">Detayları incele ${icon("arrow", "icon-sm")}</button>` : ""}${canDelete ? `<button type="button" class="button button-danger button-sm" data-action="${options.deleteAction}" data-id="${item.id}">Sil</button>` : ""}</div>` : ""}
+        ${canView ? `<div class="item-actions"><button type="button" class="button button-secondary button-sm button-full" data-action="${action}" data-id="${item.id}">Detayları incele ${icon("arrow", "icon-sm")}</button></div>` : ""}
       </div>
     </article>`;
 }
@@ -347,6 +346,7 @@ function renderInlineBreakdown(match) {
     ["visual", "Görsel"],
     ["category", "Kategori"],
     ["color", "Renk"],
+    ["material", "Malzeme"],
     ["features", "Özellik"],
     ["location", "Konum"],
     ["time", "Tarih"],
@@ -359,9 +359,10 @@ function renderInlineBreakdown(match) {
 
 function renderDetailedBreakdown(match) {
   const labels = [
-    ["visual", "Fotoğraf görünüm benzerliği"],
+    ["visual", "Fotoğraf / görsel benzerliği"],
     ["category", "Kategori uyumu"],
     ["color", "Renk benzerliği"],
+    ["material", "Malzeme benzerliği"],
     ["features", "Ayırt edici özellikler"],
     ["location", "Konum / fakülte yakınlığı"],
     ["time", "Tarih ve saat yakınlığı"],
@@ -369,7 +370,7 @@ function renderDetailedBreakdown(match) {
   return `<div class="match-breakdown"><strong>Kriter bazlı puan kırılımı</strong>${labels.map(([key, label]) => {
     const component = match.breakdown?.[key] || { score: 0, max: 0, available: false, status: "missing" };
     return componentLine(label, component);
-  }).join("")}<small>Fotoğraf puanı renk dağılımı ve genel desen benzerliğine dayanır; ürün kimliğini tanımaz.</small><div class="match-reliability">Veri kapsamı %${match.coverage ?? 0} · ${confidenceLabel(match.confidence)} güvenilirlik · ${matchLevelLabel(match.level)}</div>${renderMatchDiagnostics(match)}</div>`;
+  }).join("")}<div class="match-reliability">Veri kapsamı %${match.coverage ?? 0} · ${confidenceLabel(match.confidence)} güvenilirlik · ${matchLevelLabel(match.level)}</div>${renderMatchDiagnostics(match)}</div>`;
 }
 
 function matchLevelLabel(level) {
@@ -385,6 +386,7 @@ function renderMatchDiagnostics(match) {
     visual: "Görsel",
     category: "Kategori",
     color: "Renk",
+    material: "Malzeme",
     features: "Ayırt edici özellik",
     location: "Konum",
     time: "Tarih/saat",
@@ -467,21 +469,17 @@ function itemForm(mode) {
 }
 
 async function renderMyReports() {
-  const reports = (await api.getMyReports(state.user.id)).sort((left, right) => {
-    const deliveryOrder = Number(left.status === "DELIVERED") - Number(right.status === "DELIVERED");
-    if (deliveryOrder) return deliveryOrder;
-    return new Date(right.lostAt) - new Date(left.lostAt);
-  });
+  const reports = await api.getMyReports(state.user.id);
   return `
     ${pageHeading("İlanlarım", "Oluşturduğunuz kayıp ilanlarının durumunu buradan takip edin.", `<button class="button button-primary" data-action="navigate" data-page="report-lost">${icon("plus")} Yeni ilan</button>`)}
-    ${reports.length ? `<div class="item-grid">${reports.map((item) => itemCard(item, { action: "view-lost", deleteAction: "delete-lost" })).join("")}</div>` : emptyState("Henüz ilanınız yok", "Kayıp eşya bildirerek süreci başlatabilirsiniz.", "file")}`;
+    ${reports.length ? `<div class="item-grid">${reports.map((item) => itemCard(item, { action: "view-lost" })).join("")}</div>` : emptyState("Henüz ilanınız yok", "Kayıp eşya bildirerek süreci başlatabilirsiniz.", "file")}`;
 }
 
 async function renderMatches() {
   const matches = await api.getMatches(state.user.id);
   return `
     ${pageHeading("Eşleşme bildirimleri", "Sistem, kayıp ilanlarınızı yeni buluntu kayıtlarıyla karşılaştırır.")}
-    <div class="notice-banner">${icon("info")}<span>Yalnızca 60/100 ve üzeri puanlı eşleşmeler gösterilir. Puan eksik bilgileri tamamlanmış gibi saymaz; aynı buluntu ilanı birden fazla kayıp ilanıyla eşleşebilir. Benzerlik kesin sahiplik anlamına gelmez.</span></div>
+    <div class="notice-banner">${icon("info")}<span>Benzerlik oranı kesin sahiplik anlamına gelmez, yalnızca muhtemel eşleşmeleri öne çıkarır.</span></div>
     ${matches.length ? `<div class="match-list">${matches.map((match) => `
       ${renderMatchCard(match)}
       <div class="match-action-row"><span>${escapeHtml(match.found?.faculty || "")} · ${formatDate(match.found?.foundAt)}</span><button class="button button-primary button-sm" data-action="claim-match" data-id="${match.id}">Teslim almak istiyorum ${icon("arrow", "icon-sm")}</button></div>`).join("")}</div>` : emptyState("Yeni eşleşme yok", "Yeni bir buluntu ilanı eklendiğinde size burada bildireceğiz.", "sparkle")}`;
@@ -497,24 +495,15 @@ async function renderNotifications() {
 
 async function renderClaims() {
   const claims = await api.getClaims(state.user.id);
-  const pendingClaims = claims.filter((claim) => claim.status === "PENDING");
-  const deliveredClaims = claims.filter((claim) => claim.status === "DELIVERED");
   return `
     ${pageHeading("Teslim taleplerim", "Oluşturduğunuz talepleri ve güvenlikte göstereceğiniz teslim kodlarını takip edin.")}
-    ${pendingClaims.length ? `<div class="claim-list">${pendingClaims.map((claim) => `
+    ${claims.length ? `<div class="claim-list">${claims.map((claim) => `
       <article class="claim-card">
         <div class="claim-main"><div class="claim-title-row"><h3>${escapeHtml(claim.found?.title || "Buluntu eşya")}</h3>${statusPill(claim.status)}</div><p>Kayıp ilanı: ${escapeHtml(claim.lost?.title || dbLostTitle(claim.lostId))} · ${formatDate(claim.createdAt)}</p>
           ${claim.status === "PENDING" ? `<div class="code-card"><div><span class="field-hint">Güvenlik personeline göstereceğiniz tek kullanımlık kod</span><div class="delivery-code">${escapeHtml(claim.code)}</div></div><button class="button button-secondary button-sm" data-action="copy-code" data-code="${escapeHtml(claim.code)}">${icon("copy")} Kopyala</button></div>` : ""}
         </div>
         ${claim.status === "PENDING" ? `<button class="button button-ghost button-sm" data-action="cancel-claim" data-id="${claim.id}">Talebi iptal et</button>` : ""}
-      </article>`).join("")}</div>` : ""}
-    ${deliveredClaims.length ? `<section class="delivered-claims"><div class="section-heading"><div><h2>Teslim edilenler</h2><p>Size teslim edilmiş eşyalar.</p></div></div><div class="item-grid">${deliveredClaims.map((claim) => itemCard({
-      ...claim.found,
-      title: claim.found?.title || claim.found_title || "Buluntu eşya",
-      status: "DELIVERED",
-      foundAt: claim.deliveredAt || claim.found?.foundAt || claim.createdAt,
-    }, { canView: false })).join("")}</div></section>` : ""}
-    ${claims.length ? "" : emptyState("Henüz teslim talebiniz yok", "Bir eşleşme üzerinden teslim talebi oluşturduğunuzda kodunuz burada görünür.", "box")}`;
+      </article>`).join("")}</div>` : emptyState("Henüz teslim talebiniz yok", "Bir eşleşme üzerinden teslim talebi oluşturduğunuzda kodunuz burada görünür.", "box")}`;
 }
 
 function dbLostTitle(lostId) {
@@ -527,10 +516,7 @@ async function renderInventory() {
   return `
     ${pageHeading("Aktif ilanlar", "Güvenlik tarafından sisteme girilen buluntu kayıtları.", `<button class="button button-primary" data-action="navigate" data-page="add-found">${icon("plus")} İlan ekle</button>`)}
     <div class="inventory-meta"><span>${activeItems.length} aktif ilan</span><span>Teslim bekleyen kayıtlar bu listede yer almaz</span></div>
-    <div class="item-grid staff-item-grid">${activeItems.length ? activeItems.map((item) => itemCard(item, {
-      action: "view-found",
-      deleteAction: item.createdBy === state.user.id || item.submittedBy === state.user.name ? "delete-found" : null,
-    })).join("") : ""}</div>
+    <div class="item-grid staff-item-grid">${activeItems.length ? activeItems.map((item) => itemCard(item, { action: "view-found" })).join("") : ""}</div>
     ${activeItems.length ? "" : emptyState("Aktif buluntu ilanı yok", "Yeni bulunan eşyaları ekleyerek başlayın.", "box")}`;
 }
 
@@ -546,7 +532,7 @@ async function renderStaffMatches() {
   const matches = await api.getStaffMatches();
   return `
     ${pageHeading("Olası eşleşmeler", "Sistemin eşleştirdiği kayıp ve buluntu ilanlarını inceleyin.")}
-    <div class="notice-banner">${icon("info")}<span>Yalnızca 60/100 ve üzeri puanlı eşleşmeler gösterilir. Bir buluntu ilanı birden fazla kayıp ilanıyla eşleşebilir. Teslim öncesinde öğrencinin beyanını ve eşyayı doğrulayın.</span></div>
+    <div class="notice-banner">${icon("info")}<span>Eşleşme puanı bir öneridir; teslim öncesinde öğrencinin beyanını ve eşyayı doğrulayın.</span></div>
     ${matches.length ? `<div class="match-list">${matches.map((match) => renderMatchCard(match, true)).join("")}</div>` : emptyState("Olası eşleşme yok", "Yeni kayıp ve buluntu ilanları geldikçe eşleşmeler burada görünür.", "sparkle")}`;
 }
 
@@ -834,18 +820,6 @@ async function handleClick(event) {
     await openFoundDetail(Number(id));
   } else if (action === "view-lost") {
     openLostDetail(Number(id));
-  } else if (action === "delete-lost" || action === "delete-found") {
-    const isLostReport = action === "delete-lost";
-    const confirmed = window.confirm(isLostReport ? "Bu kayıp ilanını silmek istiyor musunuz?" : "Bu buluntu ilanını silmek istiyor musunuz?");
-    if (!confirmed) return;
-    try {
-      if (isLostReport) await api.deleteLostReport(Number(id), state.user.id);
-      else await api.deleteFoundItem(Number(id));
-      showToast(isLostReport ? "Kayıp ilanı silindi." : "Buluntu ilanı silindi.");
-      await render();
-    } catch (error) {
-      showToast(error.message, "error");
-    }
   } else if (action === "toggle-notifications") {
     await toggleNotificationDrawer();
   } else if (action === "close-notifications") {
@@ -869,15 +843,6 @@ async function handleClick(event) {
       const claim = await api.createClaim(id, state.user.id);
       closeModal();
       showToast(`Talep oluşturuldu. Teslim kodunuz: ${claim.code}`);
-      showPage("claims");
-    } catch (error) {
-      showToast(error.message, "error");
-    }
-  } else if (action === "claim-found") {
-    try {
-      const claim = await api.createFoundItemClaim(Number(id), state.user.id);
-      closeModal();
-      showToast(`Teslim talebi oluşturuldu. Teslim kodunuz: ${claim.code}`);
       showPage("claims");
     } catch (error) {
       showToast(error.message, "error");
@@ -968,9 +933,6 @@ async function openFoundDetail(foundId, match = null) {
   const item = items.find((record) => record.id === foundId);
   if (!item) return;
   const score = match?.score;
-  const directClaimButton = state.user.role === "student" && !match
-    ? `<div class="notice-banner">${icon("info")}<span>Bu eşya size aitse, kayıp ilanı oluşturmadan doğrudan teslim talebi gönderebilirsiniz. Güvenlik teslim sırasında sahipliği doğrular.</span></div><button class="button button-primary button-full" data-action="claim-found" data-id="${item.id}">Bu eşya bana ait ${icon("arrow")}</button>`
-    : "";
   dialogRoot.innerHTML = `
     <div class="modal-backdrop" data-action="close-modal">
       <section class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title">
@@ -986,7 +948,6 @@ async function openFoundDetail(foundId, match = null) {
         </div>
         ${score ? `${renderDetailedBreakdown(match)}<div class="notice-banner">${icon("info")}<span>Benzerlik oranı kesin sahiplik anlamına gelmez, yalnızca muhtemel eşleşmeleri öne çıkarır.</span></div>` : ""}
         ${score && state.user.role === "student" ? `<button class="button button-primary button-full" data-action="claim-match" data-id="${match.id}">Teslim talebi oluştur ${icon("arrow")}</button>` : ""}
-        ${directClaimButton}
       </section>
     </div>`;
 }
@@ -1084,10 +1045,9 @@ dialogRoot.addEventListener("click", (event) => {
 
 async function init() {
   try {
-    await api.logout();
-    state.user = null;
+    state.user = await api.getSession();
   } catch (error) {
-    app.innerHTML = `<main class="fatal-error">${emptyState("Oturum kapatılamadı", escapeHtml(error.message), "info")}</main>`;
+    app.innerHTML = `<main class="fatal-error">${emptyState("Demo verileri yüklenemedi", escapeHtml(error.message), "info")}</main>`;
     return;
   }
   await render();
