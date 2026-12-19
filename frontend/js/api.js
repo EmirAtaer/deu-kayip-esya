@@ -1,7 +1,7 @@
 const DATABASE_KEY = "deu-kayip-buluntu:mock-db:v1";
 const SESSION_KEY = "deu-kayip-buluntu:mock-session:v1";
-const MATCHING_VERSION = 2;
-const MATCH_THRESHOLD = 50;
+const MATCHING_VERSION = 5;
+const MATCH_THRESHOLD = 60;
 
 const demoAccounts = {
   student: {
@@ -190,8 +190,32 @@ function nextId(collection) {
   return Math.max(Date.now(), ...collection.map((item) => Number(item.id) || 0)) + 1;
 }
 
+function imageColorCompatibility(left, right) {
+  const normalize = (value) => (value || "").normalize("NFKD").replace(/[\u0300-\u036f]/g, "").replace(/ı/g, "i").toLocaleLowerCase("tr").trim();
+  const leftColor = normalize(left);
+  const rightColor = normalize(right);
+  if (!leftColor || !rightColor) return null;
+  if (leftColor === rightColor) return 100;
+  if (["mavi|lacivert", "kirmizi|bordo"].some((pair) => pair.split("|").includes(leftColor) && pair.split("|").includes(rightColor))) return 70;
+  return 0;
+}
+
+function visualSimilarity(lost, found) {
+  const left = lost.imageFeatures;
+  const right = found.imageFeatures;
+  if (left && right) {
+    const histogramIntersection = left.histogram.reduce((score, value, index) => score + Math.min(value, right.histogram[index]), 0) / 3;
+    const hashDistance = left.hash.reduce((distance, bit, index) => distance + Number(bit !== right.hash[index]), 0);
+    return Math.round((0.55 * (1 - hashDistance / 64) + 0.45 * histogramIntersection) * 100);
+  }
+  if (left) return imageColorCompatibility(left.dominantColor, found.color);
+  if (right) return imageColorCompatibility(lost.color, right.dominantColor);
+  return null;
+}
+
 function scorePair(lost, found, visualScore = null) {
-  const weights = { visual: 35, category: 20, color: 5, material: 5, features: 5, location: 15, time: 15 };
+  const weights = { visual: 40, category: 20, color: 5, features: 5, location: 15, time: 15 };
+  if (visualScore === null) visualScore = visualSimilarity(lost, found);
   const normalize = (value) => (value || "").normalize("NFKD").replace(/[\u0300-\u036f]/g, "").replace(/ı/g, "i").toLocaleLowerCase("tr").trim().replace(/\s+/g, " ");
   const words = (value) => new Set(normalize(value).match(/[a-z0-9]+/g)?.filter((word) => word.length > 2 && !["ile", "ve", "kat", "giris", "cikis", "kampus", "fakultesi"].includes(word)) || []);
   const criterion = (score, max, available, status) => ({ score, max, available, status });
@@ -278,15 +302,13 @@ function scorePair(lost, found, visualScore = null) {
     timePoints = difference === 0 ? 15 : difference === 1 ? 12 : difference <= 3 ? 8 : difference <= 7 ? 4 : 0;
     timeStatus = difference === 0 ? "matched" : difference <= 7 ? "partial" : "mismatch";
   }
-  const materialAvailable = !!normalize(lost.material) && !!normalize(found.material);
   const featuresLeft = [lost.features, lost.description].filter(Boolean).join(" ");
   const featuresRight = [found.features, found.description].filter(Boolean).join(" ");
   const featuresAvailable = !!normalize(featuresLeft) && !!normalize(featuresRight);
   const breakdown = {
-    visual: criterion(visualScore === null ? 0 : Math.round(Math.max(0, Math.min(100, visualScore)) * 35 / 100), 35, visualScore !== null, visualScore === null ? "missing" : visualScore >= 100 ? "matched" : visualScore > 0 ? "partial" : "mismatch"),
+    visual: criterion(visualScore === null ? 0 : Math.round(Math.max(0, Math.min(100, visualScore)) * 40 / 100), 40, visualScore !== null, visualScore === null ? "missing" : visualScore >= 100 ? "matched" : visualScore > 0 ? "partial" : "mismatch"),
     category: criterion(categoryPoints, 20, !!leftCategory && !!rightCategory, !leftCategory || !rightCategory ? "missing" : leftCategory === rightCategory ? "matched" : categoryCompatible ? "partial" : "mismatch"),
     color: criterion(colorPoints, 5, !!colorLeft && !!colorRight, !colorLeft || !colorRight ? "missing" : colorPoints === 5 ? "matched" : colorPoints ? "partial" : "mismatch"),
-    material: criterion(materialAvailable ? overlapScore(lost.material, found.material) : 0, 5, materialAvailable, !materialAvailable ? "missing" : normalize(lost.material) === normalize(found.material) ? "matched" : overlapScore(lost.material, found.material) ? "partial" : "mismatch"),
     features: criterion(featuresAvailable ? overlapScore(featuresLeft, featuresRight) : 0, 5, featuresAvailable, !featuresAvailable ? "missing" : overlapScore(featuresLeft, featuresRight) === 5 ? "matched" : overlapScore(featuresLeft, featuresRight) ? "partial" : "mismatch"),
     location: criterion(locationPoints, 15, locationAvailable, locationStatus),
     time: criterion(timePoints, 15, timeAvailable, timeStatus),
@@ -294,7 +316,7 @@ function scorePair(lost, found, visualScore = null) {
   const rawScore = Object.values(breakdown).reduce((sum, item) => sum + item.score, 0);
   const availableWeight = Object.values(breakdown).reduce((sum, item) => sum + (item.available ? item.max : 0), 0);
   const coverage = availableWeight;
-  const score = categoryCompatible && availableWeight ? Math.round(rawScore * 100 / availableWeight) : 0;
+  const score = categoryCompatible ? rawScore : 0;
   const missingCriteria = Object.keys(breakdown).filter((key) => !breakdown[key].available);
   const mismatchedCriteria = Object.keys(breakdown).filter((key) => breakdown[key].available && breakdown[key].status === "mismatch");
   return {
@@ -330,7 +352,7 @@ function notifyForMatch(lost, found, match) {
 function upsertMatch(lost, found) {
   const data = db();
   const existing = data.matches.find((item) => item.lostId === lost.id && item.foundId === found.id);
-  const result = scorePair(lost, found, existing?.visualScore ?? null);
+  const result = scorePair(lost, found);
   if (!result.matchable) {
     if (existing) data.matches.splice(data.matches.indexOf(existing), 1);
     return;
@@ -346,7 +368,100 @@ function upsertMatch(lost, found) {
   notifyForMatch(lost, found, match);
 }
 
-function refreshDemoMatches() {
+function extractImageFeatures(dataUrl) {
+  return new Promise((resolve, reject) => {
+    const image = new Image();
+    image.onload = () => {
+      const canvas = document.createElement("canvas");
+      canvas.width = 64;
+      canvas.height = 64;
+      const context = canvas.getContext("2d", { willReadFrequently: true });
+      context.drawImage(image, 0, 0, canvas.width, canvas.height);
+      const pixels = context.getImageData(0, 0, canvas.width, canvas.height).data;
+      const histogram = Array(48).fill(0);
+      const colors = {};
+      const neutralColors = {};
+      let chromaticPixels = 0;
+      for (let index = 0; index < pixels.length; index += 4) {
+        const red = pixels[index];
+        const green = pixels[index + 1];
+        const blue = pixels[index + 2];
+        histogram[Math.floor(red / 16)] += 1;
+        histogram[16 + Math.floor(green / 16)] += 1;
+        histogram[32 + Math.floor(blue / 16)] += 1;
+
+        const max = Math.max(red, green, blue) / 255;
+        const min = Math.min(red, green, blue) / 255;
+        const delta = max - min;
+        const brightness = max;
+        const saturation = max ? delta / max : 0;
+        if (saturation < 0.18) {
+          const color = brightness < 0.18 ? "Siyah" : brightness > 0.86 ? "Beyaz" : "Gri";
+          neutralColors[color] = (neutralColors[color] || 0) + 1;
+          continue;
+        }
+
+        chromaticPixels += 1;
+        let hue = 0;
+        if (delta) {
+          if (max === red / 255) hue = (((green - blue) / 255 / delta) % 6) * 60;
+          else if (max === green / 255) hue = ((blue - red) / 255 / delta + 2) * 60;
+          else hue = ((red - green) / 255 / delta + 4) * 60;
+        }
+        if (hue < 0) hue += 360;
+        const color = brightness < 0.55 && hue >= 15 && hue < 45 ? "Kahverengi"
+          : hue < 15 || hue >= 345 ? "Kırmızı"
+            : hue < 40 ? "Turuncu"
+              : hue < 65 ? "Sarı"
+                : hue < 165 ? "Yeşil"
+                  : hue < 255 ? "Mavi"
+                    : hue < 290 ? "Mor" : "Pembe";
+        colors[color] = (colors[color] || 0) + 1;
+      }
+      const histogramTotals = [0, 0, 0];
+      for (let index = 0; index < histogram.length; index += 1) histogramTotals[Math.floor(index / 16)] += histogram[index];
+      for (let index = 0; index < histogram.length; index += 1) histogram[index] /= histogramTotals[Math.floor(index / 16)];
+
+      const hashCanvas = document.createElement("canvas");
+      hashCanvas.width = 9;
+      hashCanvas.height = 8;
+      const hashContext = hashCanvas.getContext("2d", { willReadFrequently: true });
+      hashContext.drawImage(image, 0, 0, 9, 8);
+      const gray = hashContext.getImageData(0, 0, 9, 8).data;
+      const hash = [];
+      for (let y = 0; y < 8; y += 1) {
+        for (let x = 0; x < 8; x += 1) {
+          const leftIndex = (y * 9 + x) * 4;
+          const rightIndex = leftIndex + 4;
+          const leftGray = gray[leftIndex] * 0.299 + gray[leftIndex + 1] * 0.587 + gray[leftIndex + 2] * 0.114;
+          const rightGray = gray[rightIndex] * 0.299 + gray[rightIndex + 1] * 0.587 + gray[rightIndex + 2] * 0.114;
+          hash.push(leftGray > rightGray);
+        }
+      }
+      const dominantColor = chromaticPixels >= Object.values(neutralColors).reduce((sum, count) => sum + count, 0) * 0.05
+        ? Object.keys(colors).reduce((best, color) => colors[color] > (colors[best] || 0) ? color : best, "")
+        : Object.keys(neutralColors).reduce((best, color) => neutralColors[color] > (neutralColors[best] || 0) ? color : best, "");
+      resolve({ histogram, hash, dominantColor: dominantColor || "Gri" });
+    };
+    image.onerror = () => reject(new Error("Yüklenen fotoğraf çözümlenemedi."));
+    image.src = dataUrl;
+  });
+}
+
+async function ensureDemoImageFeatures() {
+  const data = db();
+  let changed = false;
+  for (const item of [...data.lostReports, ...data.foundItems]) {
+    if (!item.image || item.imageFeatures) continue;
+    item.imageFeatures = await extractImageFeatures(item.image);
+    if (!item.color) item.color = item.imageFeatures.dominantColor;
+    changed = true;
+  }
+  if (changed) persist();
+}
+
+async function refreshDemoMatches() {
+  await ensureDemoImageFeatures();
   const data = db();
   for (const lost of data.lostReports.filter((item) => item.status === "OPEN")) {
     for (const found of data.foundItems.filter((item) => item.status === "ACTIVE")) {
@@ -414,10 +529,10 @@ class MockApi {
   }
 
   async getDashboard(userId) {
-    refreshDemoMatches();
+    await refreshDemoMatches();
     const data = db();
     if (currentUser()?.role === "student") {
-      const reports = data.lostReports.filter((item) => item.userId === userId);
+      const reports = data.lostReports.filter((item) => item.userId === userId && item.status !== "DELETED");
       const matches = data.matches
         .filter((match) => match.score >= MATCH_THRESHOLD && reports.some((report) => report.id === match.lostId && report.status === "OPEN") && data.foundItems.find((found) => found.id === match.foundId)?.status === "ACTIVE")
         .map(matchView);
@@ -434,7 +549,7 @@ class MockApi {
     const pending = data.claims.filter((claim) => claim.status === "PENDING");
     return {
       foundCount: active.length,
-      matchCount: data.matches.filter((match) => data.foundItems.find((item) => item.id === match.foundId)?.status === "ACTIVE").length,
+      matchCount: data.matches.filter((match) => match.score >= MATCH_THRESHOLD && data.lostReports.find((item) => item.id === match.lostId)?.status === "OPEN" && data.foundItems.find((item) => item.id === match.foundId)?.status === "ACTIVE").length,
       claimCount: pending.length,
       lostCount: data.lostReports.filter((item) => item.status === "OPEN" || item.status === "CLAIM_PENDING").length,
       recentFound: active.slice(0, 3),
@@ -455,12 +570,23 @@ class MockApi {
 
   async getMyReports(userId) {
     requireRole("student");
-    return db().lostReports.filter((item) => item.userId === userId).sort((a, b) => new Date(b.lostAt) - new Date(a.lostAt));
+    return db().lostReports.filter((item) => item.userId === userId && !item.claimOnly && item.status !== "DELETED").sort((a, b) => new Date(b.lostAt) - new Date(a.lostAt));
+  }
+
+  async deleteLostReport(reportId, userId) {
+    const user = requireRole("student");
+    const report = db().lostReports.find((item) => item.id === Number(reportId));
+    if (!report || report.userId !== user.id || userId !== user.id) throw new Error("Kayıp ilanı bulunamadı.");
+    if (report.status !== "OPEN") throw new Error("Yalnızca açık ve teslim talebi olmayan kayıp ilanları silinebilir.");
+    report.status = "DELETED";
+    const matchIds = new Set(db().matches.filter((match) => match.lostId === report.id).map((match) => match.id));
+    db().notifications = db().notifications.filter((notification) => !matchIds.has(notification.matchId));
+    persist();
   }
 
   async getMatches(userId) {
     requireRole("student");
-    refreshDemoMatches();
+    await refreshDemoMatches();
     const data = db();
     return data.matches
       .filter((match) => match.score >= MATCH_THRESHOLD)
@@ -472,12 +598,12 @@ class MockApi {
 
   async getNotifications(userId) {
     requireRole("student");
-    refreshDemoMatches();
+    await refreshDemoMatches();
     const data = db();
     return data.notifications
       .filter((item) => item.userId === userId)
       .map((item) => ({ ...item, match: matchView(data.matches.find((match) => match.id === item.matchId) || {}) }))
-      .filter((item) => item.match?.score >= MATCH_THRESHOLD)
+      .filter((item) => item.match?.score >= MATCH_THRESHOLD && item.match.lost?.status === "OPEN" && item.match.found?.status === "ACTIVE")
       .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
   }
 
@@ -497,7 +623,18 @@ class MockApi {
 
   async getStaffFoundItems() {
     requireRole("staff");
-    return db().foundItems.sort((a, b) => new Date(b.foundAt) - new Date(a.foundAt));
+    return db().foundItems.filter((item) => item.status !== "DELETED").sort((a, b) => new Date(b.foundAt) - new Date(a.foundAt));
+  }
+
+  async deleteFoundItem(itemId) {
+    const user = requireRole("staff");
+    const item = db().foundItems.find((found) => found.id === Number(itemId));
+    if (!item || item.submittedBy !== user.name) throw new Error("Buluntu ilanı bulunamadı.");
+    if (item.status !== "ACTIVE") throw new Error("Yalnızca aktif ve teslim talebi olmayan buluntu ilanları silinebilir.");
+    item.status = "DELETED";
+    const matchIds = new Set(db().matches.filter((match) => match.foundId === item.id).map((match) => match.id));
+    db().notifications = db().notifications.filter((notification) => !matchIds.has(notification.matchId));
+    persist();
   }
 
   async getDeliveredFoundItems() {
@@ -509,9 +646,9 @@ class MockApi {
 
   async getStaffMatches() {
     requireRole("staff");
-    refreshDemoMatches();
+    await refreshDemoMatches();
     return db().matches.map(matchView)
-      .filter((match) => match.found?.status === "ACTIVE" && match.lost?.status === "OPEN")
+      .filter((match) => match.score >= MATCH_THRESHOLD && match.found?.status === "ACTIVE" && match.lost?.status === "OPEN")
       .sort((a, b) => b.score - a.score);
   }
 
@@ -529,12 +666,14 @@ class MockApi {
 
   async createLostReport(payload, userId) {
     requireRole("student");
+    await ensureDemoImageFeatures();
+    const imageFeatures = payload.image ? await extractImageFeatures(payload.image) : null;
     const lost = {
       id: nextId(db().lostReports),
       userId,
       title: payload.title.trim(),
       category: payload.category,
-      color: payload.color.trim(),
+      color: payload.color.trim() || imageFeatures?.dominantColor || "",
       material: (payload.material || "").trim(),
       features: payload.features.trim(),
       faculty: payload.faculty,
@@ -543,6 +682,7 @@ class MockApi {
       description: payload.description.trim(),
       status: "OPEN",
       image: payload.image || "",
+      imageFeatures,
     };
     db().lostReports.unshift(lost);
     createMatchesForLost(lost);
@@ -552,11 +692,14 @@ class MockApi {
 
   async createFoundItem(payload) {
     const user = requireRole("staff");
+    await ensureDemoImageFeatures();
+    const imageFeatures = payload.image ? await extractImageFeatures(payload.image) : null;
     const found = {
       id: nextId(db().foundItems),
+      createdBy: user.id,
       title: payload.title.trim(),
       category: payload.category,
-      color: payload.color.trim(),
+      color: payload.color.trim() || imageFeatures?.dominantColor || "",
       material: (payload.material || "").trim(),
       features: payload.features.trim(),
       faculty: payload.faculty,
@@ -566,6 +709,7 @@ class MockApi {
       status: "ACTIVE",
       icon: payload.icon || "box",
       image: payload.image || "",
+      imageFeatures,
       submittedBy: user.name,
     };
     db().foundItems.unshift(found);
@@ -576,7 +720,7 @@ class MockApi {
 
   async createClaim(matchId, userId) {
     requireRole("student");
-    refreshDemoMatches();
+    await refreshDemoMatches();
     const match = db().matches.find((item) => item.id === Number(matchId));
     if (!match) throw new Error("Eşleşme bulunamadı.");
     if (match.score < MATCH_THRESHOLD) throw new Error("Bu eşleşmenin puanı teslim talebi için yeterli değil.");
@@ -604,6 +748,52 @@ class MockApi {
     return { ...claim, found };
   }
 
+  async createFoundItemClaim(foundId, userId) {
+    const user = requireRole("student");
+    if (userId !== user.id) throw new Error("Bu işlem için uygun kullanıcı oturumu açık değil.");
+    const found = db().foundItems.find((item) => item.id === Number(foundId) && item.status === "ACTIVE");
+    if (!found) throw new Error("Aktif buluntu ilanı bulunamadı.");
+    const lost = {
+      id: nextId(db().lostReports),
+      userId: user.id,
+      title: `${found.title} için doğrudan teslim talebi`.slice(0, 120),
+      category: found.category,
+      color: found.color,
+      material: found.material,
+      features: found.features,
+      faculty: found.faculty,
+      location: found.location,
+      lostAt: found.foundAt,
+      description: found.description,
+      status: "CLAIM_PENDING",
+      claimOnly: true,
+    };
+    const match = {
+      id: nextId(db().matches),
+      lostId: lost.id,
+      foundId: found.id,
+      score: 0,
+      visualScore: null,
+      createdAt: new Date().toISOString(),
+    };
+    const claim = {
+      id: nextId(db().claims),
+      matchId: match.id,
+      lostId: lost.id,
+      foundId: found.id,
+      userId,
+      code: createCode(),
+      status: "PENDING",
+      createdAt: new Date().toISOString(),
+    };
+    db().lostReports.unshift(lost);
+    db().matches.push(match);
+    db().claims.unshift(claim);
+    found.status = "CLAIMED";
+    persist();
+    return { ...claim, found, lost };
+  }
+
   async cancelClaim(claimId, userId) {
     requireRole("student");
     const claim = db().claims.find((item) => item.id === Number(claimId) && item.userId === userId);
@@ -612,7 +802,7 @@ class MockApi {
     const found = db().foundItems.find((item) => item.id === claim.foundId);
     const lost = db().lostReports.find((item) => item.id === claim.lostId);
     if (found) found.status = "ACTIVE";
-    if (lost) lost.status = "OPEN";
+    if (lost) lost.status = lost.claimOnly ? "DELETED" : "OPEN";
     persist();
   }
 
@@ -628,7 +818,7 @@ class MockApi {
     claim.status = "DELIVERED";
     claim.deliveredAt = new Date().toISOString();
     found.status = "DELIVERED";
-    lost.status = "DELIVERED";
+    lost.status = lost.claimOnly ? "DELETED" : "DELIVERED";
     persist();
     return { claim, found, lost };
   }
@@ -672,6 +862,7 @@ function mapRemoteItem(item, type) {
   const image = item.image_url ? new URL(item.image_url, `${base || window.location.origin}/`).href : "";
   return {
     id: item.id,
+    createdBy: item.created_by,
     title: item.title,
     category: item.category,
     color: item.color || "",
@@ -688,7 +879,7 @@ function mapRemoteItem(item, type) {
 }
 
 function mapRemoteBreakdown(breakdown = {}) {
-  const weights = { visual: 35, category: 20, color: 5, material: 5, features: 5, location: 15, time: 15 };
+  const weights = { visual: 40, category: 20, color: 5, features: 5, location: 15, time: 15 };
   return Object.fromEntries(Object.entries(weights).map(([key, max]) => [
     key,
     breakdown[key] || { score: 0, max, available: false, status: "missing" },
@@ -778,6 +969,10 @@ class FastApiClient {
     return (await this.request("/lost-reports")).map((item) => mapRemoteItem(item, "lost"));
   }
 
+  async deleteLostReport(reportId) {
+    await this.request(`/lost-reports/${reportId}`, { method: "DELETE" });
+  }
+
   async hydrateMatches(path) {
     return (await this.request(path)).map(mapRemoteMatch);
   }
@@ -808,7 +1003,10 @@ class FastApiClient {
       lostId: null,
       code: claim.delivery_code || "",
       createdAt: claim.created_at,
-      found: foundItems.find((item) => item.id === claim.found_item_id) || { title: claim.found_title },
+      deliveredAt: claim.delivered_at,
+      found: claim.found
+        ? mapRemoteItem(claim.found, "found")
+        : foundItems.find((item) => item.id === claim.found_item_id) || { title: claim.found_title },
       lost: { title: claim.lost_title },
     }));
   }
@@ -817,12 +1015,16 @@ class FastApiClient {
     return (await this.request("/found-items")).map((item) => mapRemoteItem(item, "found"));
   }
 
+  async deleteFoundItem(itemId) {
+    await this.request(`/found-items/${itemId}`, { method: "DELETE" });
+  }
+
   async getDeliveredFoundItems() {
     return (await this.getStaffFoundItems()).filter((item) => item.status === "DELIVERED");
   }
 
   async getStaffMatches() {
-    return this.hydrateMatches("/matches/all");
+    return (await this.hydrateMatches("/matches/all")).filter((match) => match.score >= MATCH_THRESHOLD);
   }
 
   async getPendingClaims() {
@@ -898,6 +1100,19 @@ class FastApiClient {
 
   async createClaim(matchId) {
     const result = await this.request(`/matches/${matchId}/claims`, { method: "POST" });
+    const claim = result.data;
+    return {
+      ...claim,
+      foundId: claim.found_item_id,
+      code: claim.delivery_code,
+      createdAt: claim.created_at,
+      found: { title: claim.found_title },
+      lost: { title: claim.lost_title },
+    };
+  }
+
+  async createFoundItemClaim(foundId) {
+    const result = await this.request(`/found-items/${foundId}/claims`, { method: "POST" });
     const claim = result.data;
     return {
       ...claim,
