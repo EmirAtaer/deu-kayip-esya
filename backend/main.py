@@ -15,7 +15,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from PIL import Image, UnidentifiedImageError
 from pydantic import BaseModel, Field
-from sqlalchemy import DateTime, ForeignKey, Integer, String, UniqueConstraint, create_engine, select
+from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, UniqueConstraint, create_engine, delete, select
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 
 from backend.image_similarity import ImageSimilarityError, ImageSimilarityService, similarity_from_images
@@ -35,7 +35,7 @@ DATABASE_URL = os.getenv("DATABASE_URL", f"sqlite:///{ROOT_DIR / 'backend' / 'de
 SESSION_COOKIE = "deu_session"
 SESSION_HOURS = 12
 MAX_IMAGE_BYTES = 5 * 1024 * 1024
-MATCH_THRESHOLD = 50
+MATCH_THRESHOLD = 60
 
 engine_options = {"pool_pre_ping": True}
 if DATABASE_URL.startswith("sqlite"):
@@ -83,6 +83,7 @@ class LostReport(Base):
     lost_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
     image_name: Mapped[str | None] = mapped_column(String(80), nullable=True)
     status: Mapped[str] = mapped_column(String(24), default="OPEN", index=True)
+    claim_only: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
 
 
 class FoundItem(Base):
@@ -330,9 +331,14 @@ async def store_image(upload: UploadFile | None) -> str | None:
     return filename
 
 
-def image_similarity_names(left_name: str | None, right_name: str | None) -> int | None:
+def image_similarity_names(
+    left_name: str | None,
+    right_name: str | None,
+    left_color: str | None = None,
+    right_color: str | None = None,
+) -> int | None:
     try:
-        return image_similarity_service.compare_names(left_name, right_name)
+        return image_similarity_service.compare_names(left_name, right_name, left_color, right_color)
     except ImageSimilarityError as error:
         raise HTTPException(status_code=500, detail=str(error)) from error
 
@@ -348,7 +354,12 @@ def add_match_if_eligible(db: Session, lost: LostReport, found: FoundItem) -> No
         if match is not None:
             db.delete(match)
         return
-    visual_score = image_similarity_names(lost.image_name, found.image_name)
+    visual_score = image_similarity_names(
+        lost.image_name,
+        found.image_name,
+        lost.color,
+        found.color,
+    )
     result = score_match(lost, found, visual_score)
     if match is None:
         match = Match(
@@ -392,6 +403,9 @@ def refresh_matching_algorithm(db: Session) -> None:
         return
     lost_reports = db.scalars(select(LostReport).where(LostReport.status == "OPEN")).all()
     found_items = db.scalars(select(FoundItem).where(FoundItem.status == "ACTIVE")).all()
+    for item in [*lost_reports, *found_items]:
+        if item.image_name and not item.color:
+            item.color = image_similarity_service.color_name(item.image_name) or ""
     for lost in lost_reports:
         for found in found_items:
             add_match_if_eligible(db, lost, found)
@@ -426,6 +440,7 @@ def lost_data(item: LostReport) -> dict:
 def found_data(item: FoundItem) -> dict:
     return {
         "id": item.id,
+        "created_by": item.created_by,
         "title": item.title,
         "category": item.category,
         "color": item.color,
@@ -493,10 +508,12 @@ def claim_data(db: Session, claim: Claim, include_code: bool = False) -> dict:
         "match_id": match.id,
         "found_title": found.title,
         "found_item_id": found.id,
+        "found": found_data(found),
         "lost_title": lost.title,
         "student_name": student.display_name,
         "student_email": student.email,
         "created_at": datetime_data(claim.created_at),
+        "delivered_at": datetime_data(claim.delivered_at) if claim.delivered_at else None,
         "status": claim.status,
     }
     if include_code and claim.status == "PENDING":
@@ -623,11 +640,14 @@ async def create_lost_report(
     category = clean_text(category, "Kategori", 60, True)
     location = clean_text(location, "Konum", 160, True)
     image_name = await store_image(image)
+    color_value = clean_text(color, "Renk", 60)
+    if not color_value and image_name:
+        color_value = image_similarity_service.color_name(image_name) or ""
     report = LostReport(
         owner_id=user.id,
         title=title,
         category=category,
-        color=clean_text(color, "Renk", 60),
+        color=color_value,
         material=clean_text(material, "Malzeme", 120),
         description=clean_text(description, "Açıklama", 1000),
         faculty=clean_text(faculty, "Fakülte", 120),
@@ -654,10 +674,33 @@ def get_lost_reports(
     user: Annotated[User, Depends(get_current_user)],
     db: Annotated[Session, Depends(get_db)],
 ):
-    query = select(LostReport).order_by(LostReport.id.desc())
+    query = (
+        select(LostReport)
+        .where(LostReport.status != "DELETED", LostReport.claim_only.is_(False))
+        .order_by(LostReport.id.desc())
+    )
     if user.role == "student":
         query = query.where(LostReport.owner_id == user.id)
     return [lost_data(item) for item in db.scalars(query).all()]
+
+
+@app.delete("/lost-reports/{report_id}")
+def delete_lost_report(
+    report_id: int,
+    user: Annotated[User, Depends(require_roles("student"))],
+    db: Annotated[Session, Depends(get_db)],
+):
+    report = db.get(LostReport, report_id)
+    if report is None or report.owner_id != user.id:
+        raise HTTPException(status_code=404, detail="Kayıp ilanı bulunamadı.")
+    if report.status != "OPEN":
+        raise HTTPException(status_code=409, detail="Yalnızca açık ve teslim talebi olmayan kayıp ilanları silinebilir.")
+
+    match_ids = select(Match.id).where(Match.lost_report_id == report.id)
+    db.execute(delete(Notification).where(Notification.match_id.in_(match_ids)))
+    report.status = "DELETED"
+    db.commit()
+    return {"message": "Kayıp ilanı silindi."}
 
 
 @app.post("/found-items", status_code=201)
@@ -678,11 +721,14 @@ async def create_found_item(
     category = clean_text(category, "Kategori", 60, True)
     location = clean_text(location, "Konum", 160, True)
     image_name = await store_image(image)
+    color_value = clean_text(color, "Renk", 60)
+    if not color_value and image_name:
+        color_value = image_similarity_service.color_name(image_name) or ""
     item = FoundItem(
         created_by=user.id,
         title=title,
         category=category,
-        color=clean_text(color, "Renk", 60),
+        color=color_value,
         material=clean_text(material, "Malzeme", 120),
         description=clean_text(description, "Açıklama", 1000),
         faculty=clean_text(faculty, "Fakülte", 120),
@@ -713,7 +759,7 @@ def get_found_items(
     date_from: datetime | None = None,
     date_to: datetime | None = None,
 ):
-    query = select(FoundItem).order_by(FoundItem.found_at.desc())
+    query = select(FoundItem).where(FoundItem.status != "DELETED").order_by(FoundItem.found_at.desc())
     if user.role == "student":
         query = (
             query.join(User, FoundItem.created_by == User.id)
@@ -728,6 +774,25 @@ def get_found_items(
     if date_to:
         query = query.where(FoundItem.found_at <= as_utc(date_to))
     return [found_data(item) for item in db.scalars(query).all()]
+
+
+@app.delete("/found-items/{item_id}")
+def delete_found_item(
+    item_id: int,
+    user: Annotated[User, Depends(require_roles("security", "admin"))],
+    db: Annotated[Session, Depends(get_db)],
+):
+    item = db.get(FoundItem, item_id)
+    if item is None or (user.role != "admin" and item.created_by != user.id):
+        raise HTTPException(status_code=404, detail="Buluntu ilanı bulunamadı.")
+    if item.status != "ACTIVE":
+        raise HTTPException(status_code=409, detail="Yalnızca aktif ve teslim talebi olmayan buluntu ilanları silinebilir.")
+
+    match_ids = select(Match.id).where(Match.found_item_id == item.id)
+    db.execute(delete(Notification).where(Notification.match_id.in_(match_ids)))
+    item.status = "DELETED"
+    db.commit()
+    return {"message": "Buluntu ilanı silindi."}
 
 
 @app.get("/matches")
@@ -796,6 +861,7 @@ def get_all_matches(
         .join(LostReport, Match.lost_report_id == LostReport.id)
         .join(FoundItem, Match.found_item_id == FoundItem.id)
         .where(LostReport.status == "OPEN", FoundItem.status == "ACTIVE")
+        .where(Match.score >= MATCH_THRESHOLD)
         .order_by(Match.score.desc())
     )
     if user.role == "security":
@@ -810,6 +876,14 @@ def get_my_claims(
 ):
     claims = db.scalars(select(Claim).where(Claim.student_id == user.id).order_by(Claim.id.desc())).all()
     return [claim_data(db, claim, include_code=True) for claim in claims]
+
+
+def new_delivery_code(db: Session) -> str:
+    alphabet = string.ascii_uppercase + string.digits
+    code = "DEU-" + "".join(secrets.choice(alphabet) for _ in range(4))
+    while db.scalar(select(Claim.id).where(Claim.delivery_code == code)) is not None:
+        code = "DEU-" + "".join(secrets.choice(alphabet) for _ in range(4))
+    return code
 
 
 @app.post("/matches/{match_id}/claims", status_code=201)
@@ -832,13 +906,54 @@ def create_claim(
     existing = db.scalar(select(Claim).where(Claim.match_id == match.id, Claim.status == "PENDING"))
     if existing is not None:
         raise HTTPException(status_code=409, detail="Bu eşleşme için bekleyen bir talebiniz var.")
-    alphabet = string.ascii_uppercase + string.digits
-    code = "DEU-" + "".join(secrets.choice(alphabet) for _ in range(4))
-    while db.scalar(select(Claim.id).where(Claim.delivery_code == code)) is not None:
-        code = "DEU-" + "".join(secrets.choice(alphabet) for _ in range(4))
-    claim = Claim(match_id=match.id, student_id=user.id, delivery_code=code)
+    claim = Claim(match_id=match.id, student_id=user.id, delivery_code=new_delivery_code(db))
     found.status = "CLAIMED"
     lost.status = "CLAIM_PENDING"
+    db.add(claim)
+    db.commit()
+    db.refresh(claim)
+    return {"message": "Teslim talebi oluşturuldu.", "data": claim_data(db, claim, include_code=True)}
+
+
+@app.post("/found-items/{item_id}/claims", status_code=201)
+def create_found_item_claim(
+    item_id: int,
+    user: Annotated[User, Depends(require_roles("student"))],
+    db: Annotated[Session, Depends(get_db)],
+):
+    found = db.get(FoundItem, item_id)
+    if found is None or found.status != "ACTIVE":
+        raise HTTPException(status_code=404, detail="Aktif buluntu ilanı bulunamadı.")
+
+    lost = LostReport(
+        owner_id=user.id,
+        title=f"{found.title} için doğrudan teslim talebi"[:120],
+        category=found.category,
+        color=found.color,
+        material=found.material,
+        description=found.description,
+        faculty=found.faculty,
+        location=found.location,
+        lost_at=found.found_at,
+        status="CLAIM_PENDING",
+        claim_only=True,
+    )
+    db.add(lost)
+    db.flush()
+    match = Match(
+        lost_report_id=lost.id,
+        found_item_id=found.id,
+        score=0,
+        visual_score=None,
+    )
+    db.add(match)
+    db.flush()
+    claim = Claim(
+        match_id=match.id,
+        student_id=user.id,
+        delivery_code=new_delivery_code(db),
+    )
+    found.status = "CLAIMED"
     db.add(claim)
     db.commit()
     db.refresh(claim)
@@ -860,7 +975,8 @@ def cancel_claim(
         raise HTTPException(status_code=409, detail="Yalnızca bekleyen talepler iptal edilebilir.")
     match = db.get(Match, claim.match_id)
     db.get(FoundItem, match.found_item_id).status = "ACTIVE"
-    db.get(LostReport, match.lost_report_id).status = "OPEN"
+    lost = db.get(LostReport, match.lost_report_id)
+    lost.status = "DELETED" if lost.claim_only else "OPEN"
     claim.status = "CANCELLED"
     db.commit()
     return {"message": "Teslim talebi iptal edildi."}
@@ -892,7 +1008,7 @@ def verify_delivery(
     claim.status = "DELIVERED"
     claim.delivered_at = datetime.now(timezone.utc)
     found.status = "DELIVERED"
-    lost.status = "DELIVERED"
+    lost.status = "DELETED" if lost.claim_only else "DELIVERED"
     db.commit()
     return {"message": "Teslimat doğrulandı ve ilan kapatıldı.", "data": claim_data(db, claim)}
 

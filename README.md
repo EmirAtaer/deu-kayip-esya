@@ -16,10 +16,11 @@ Giriş ekranındaki DEÜ logosu `frontend/assets/deu-logo.png` dosyasında yer a
 - Öğrenci ve güvenlik panelleri, örnek hesaplarla yerel demo olarak kullanılabilir.
 - Öğrenci ilanları yalnızca ilanı açan öğrencinin panelinde görünür; ortak vitrinde güvenlikçe girilen aktif buluntular listelenir.
 - Kategori, fakülte, tarih ve arama filtreleri; fotoğraf önizlemesi; bildirim ve olası eşleşme ekranları bulunur.
-- Öğrenci teslim talebi oluşturabilir; güvenlik tek kullanımlık `DEU-XXXX` kodunu doğrulayarak teslimi tamamlayabilir.
-- Eşleşme puanlaması görsel (35), kategori (20), renk (5), malzeme (5), ayırt edici özellik (5), konum (15) ve tarih/saat (15) kriterlerini kullanır. Eksik kriterler normalize edilir; veri kapsamı ve güvenilirlik seviyesi ayrıca gösterilir.
+- Öğrenci, bulunan eşyanın detayından kayıp ilanı oluşturmadan doğrudan teslim talebi gönderebilir veya mevcut eşleşmeyi kullanabilir; güvenlik tek kullanımlık `DEU-XXXX` kodunu doğrulayarak teslimi tamamlayabilir.
+- Eşleşme puanlaması görsel (40), kategori (20), renk (5), ayırt edici özellik (5), konum (15) ve tarih/saat (15) kriterlerini kullanır; malzeme eşleşme puanına katılmaz. Fotoğraf yoksa görsel puanı eksik kalır. İki fotoğraf varsa görseller karşılaştırılır; tek fotoğraf varsa, görselden tahmin edilen baskın renk diğer ilanın rengiyle karşılaştırılır. Eksik kriterler puana katkı yapmaz ve skor normalize edilmez; veri kapsamı/güvenilirliği ayrıca gösterilir.
 - Eşleşme seviyeleri: %85-100 çok güçlü, %70-84 güçlü, %50-69 olası, %0-49 zayıf. Veri kapsamı %70'in altındaysa güvenilirlik düşük, %70-89 arasındaysa orta, %90 ve üzerindeyse yüksektir.
-- Uyumlu kategorilerin eşleşmeleri veritabanında güncellenir; öğrenciye yalnızca %50 ve üzerindeki eşleşmeler sunulur ve bu eşik altındaki sonuçlar için bildirim oluşturulmaz. Bildirimler FastAPI modunda kalıcıdır.
+- Uyumlu kategorilerin eşleşmeleri veritabanında güncellenir; öğrenciye ve güvenlik eşleşme listesine yalnızca 60 ve üzeri puanlı çiftler sunulur. Aynı buluntu ilanı birden fazla kayıp ilanıyla eşleşebilir. Bildirimler FastAPI modunda kalıcıdır.
+- Öğrenci açık kayıp ilanını, güvenlik kendi aktif buluntu ilanını silebilir. Silinen kayıtlar geçmiş teslim/eşleşme kayıtlarını korumak için soft-delete edilir; teslim sürecindeki ilanlar silinemez.
 
 ## Yerel geliştirme (Windows)
 
@@ -33,13 +34,13 @@ $env:ADMIN_PASSWORD = "yerel-gelistirme-icin-guclu-sifre"
 uvicorn backend.main:app --reload
 ```
 
-Tarayıcıda `http://127.0.0.1:8000` adresini açın. İlk başlangıçta yönetici/güvenlik hesabı oluşturulur ve bu hesap ortak personel panelini kullanır. SQLite yerel geliştirme için varsayılandır. PostgreSQL kullanmak için `DATABASE_URL` değerini `postgresql+psycopg://kullanici:sifre@localhost:5432/deu_kayip_esya` olarak ayarlayın. `UPLOAD_DIR` yüklenen görsellerin saklanacağı dizini, `COOKIE_SECURE=true` ise HTTPS ortamında güvenli oturum çerezini etkinleştirir.
+Tarayıcıda `http://127.0.0.1:8000` adresini açın. İlk başlangıçta yönetici/güvenlik hesabı oluşturulur ve bu hesap ortak personel panelini kullanır. SQLite yerel geliştirme için varsayılandır. PostgreSQL kullanmak için `DATABASE_URL` değerini `postgresql+psycopg://kullanici:sifre@localhost:5432/deu_kayip_esya` olarak ayarlayın. `UPLOAD_DIR` yüklenen görsellerin saklanacağı dizini, `COOKIE_SECURE=true` ise HTTPS ortamında güvenli python3 -m http.server 5500 --directory frontendpython3 -m http.server 5500 --directory frontendpython3 -m http.server 5500 --directory frontendoturum çerezini etkinleştirir.
 
 ## Önemli sınırlar
 
 Bu sürüm proje/demo amaçlıdır; `@ogr.deu.edu.tr` uzantısını kontrol eder ancak DEÜ kimlik sağlayıcısı üzerinden e-posta veya kimlik doğrulaması yapmaz. Gerçek kullanıma açılmadan önce üniversitenin kimlik sağlayıcısıyla entegrasyon, HTTPS, PostgreSQL yedekleme ve kurumun güvenlik/gizlilik gereksinimleri tamamlanmalıdır.
 
-Görsel puanı harici servis veya eğitilmiş model değil, değiştirilebilir sunucu servisi içinde çalışan renk histogramı ve dHash benzerliğidir. İki fotoğraf yoksa görsel puanı tahmin edilmez; kriter eksik sayılıp kalan ağırlıklara göre puan normalize edilir. Benzer görsel, eşyanın aynı veya sahibinin kim olduğunu kanıtlamaz; eşleşme puanı da yalnızca inceleme önerisidir.
+Görsel puanı harici servis veya eğitilmiş model değil, değiştirilebilir sunucu servisi içinde çalışan renk histogramı ve dHash benzerliğiyle hesaplanır; tek fotoğrafta baskın renk yaklaşık olarak tahmin edilir. Bu yöntem nesne tanıma yapmaz. Benzer görsel, eşyanın aynı veya sahibinin kim olduğunu kanıtlamaz; eşleşme puanı da yalnızca inceleme önerisidir.
 
 ## Git çalışma kuralı
 
