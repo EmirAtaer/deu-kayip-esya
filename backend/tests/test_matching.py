@@ -1,9 +1,12 @@
 import unittest
+import os
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import patch
+
+os.environ.setdefault("DATABASE_URL", "mysql+pymysql://test:test@127.0.0.1/test")
 
 from fastapi import HTTPException
 from PIL import Image
@@ -15,11 +18,13 @@ from backend.main import (
     Claim,
     DeliveryVerification,
     FoundItem,
+    ItemCategory,
+    SecurityStaff,
+    Student,
     LostReport,
     Match,
     Notification,
     SystemSetting,
-    User,
     add_match_if_eligible,
     delete_found_item,
     delete_lost_report,
@@ -31,7 +36,9 @@ from backend.main import (
     get_notifications,
     inspect_image,
     mark_notifications_read,
+    register_user,
     refresh_matching_algorithm,
+    resolve_category_id,
     similarity_from_images,
     cancel_claim,
     verify_delivery,
@@ -42,12 +49,24 @@ from backend.image_similarity import (
     dominant_color_name,
 )
 from backend.matching import (
+    MATCH_THRESHOLD,
     WEIGHTS,
     confidence_level,
     match_level,
     score_match,
 )
 from backend.migrations import migrate_schema
+
+
+def User(*, email, display_name, password_hash, role):
+    if role == "student":
+        return Student(email=email, display_name=display_name, password_hash=password_hash)
+    return SecurityStaff(
+        email=email,
+        display_name=display_name,
+        password_hash=password_hash,
+        is_admin=role == "admin",
+    )
 
 
 class MatchingTests(unittest.TestCase):
@@ -75,6 +94,48 @@ class MatchingTests(unittest.TestCase):
             faculty="İİBF",
             found_at=self.now,
         )
+
+    def test_schema_contains_only_the_required_turkish_tables(self):
+        engine = create_engine("sqlite:///:memory:")
+        Base.metadata.create_all(engine)
+        self.assertEqual(
+            set(inspect(engine).get_table_names()),
+            {
+                "fakulteler",
+                "esya_kategorileri",
+                "ogrenciler",
+                "guvenlik_personeli",
+                "kullanici_oturumlari",
+                "kayip_ilanlari",
+                "buluntu_ilanlari",
+                "eslesmeler",
+                "bildirimler",
+                "sistem_ayarlari",
+                "teslim_kodlari",
+            },
+        )
+
+    def test_admin_is_a_privileged_security_account_and_categories_are_reused(self):
+        engine = create_engine("sqlite:///:memory:")
+        Base.metadata.create_all(engine)
+        with Session(engine) as db:
+            admin = register_user(db, "admin@test", "Admin", "valid-password", "admin")
+            staff = register_user(
+                db,
+                "security@test",
+                "Security",
+                "valid-password",
+                "security",
+                authorized_by_id=admin.id,
+            )
+            self.assertIsInstance(admin, SecurityStaff)
+            self.assertTrue(admin.is_admin)
+            self.assertEqual(admin.role, "admin")
+            self.assertFalse(staff.is_admin)
+            self.assertEqual(staff.authorized_by_id, admin.id)
+            category_id = resolve_category_id(db, "Telefon")
+            self.assertEqual(resolve_category_id(db, "Telefon"), category_id)
+            self.assertEqual(db.query(ItemCategory).count(), 1)
 
     def test_exact_match_uses_all_requested_weights(self):
         result = score_match(self.lost, self.found, 100)
@@ -107,6 +168,16 @@ class MatchingTests(unittest.TestCase):
         self.assertEqual(result.coverage, 50)
         self.assertEqual(result.confidence, "low")
         self.assertEqual(set(result.missing_criteria), {"visual", "color", "features"})
+
+    def test_category_color_and_location_match_qualifies_without_other_data(self):
+        self.lost.features = self.found.features = ""
+        self.lost.description = self.found.description = ""
+        self.lost.lost_at = self.found.found_at = None
+
+        result = score_match(self.lost, self.found, None)
+
+        self.assertEqual(result.score, 40)
+        self.assertGreaterEqual(result.score, MATCH_THRESHOLD)
 
     def test_unrelated_category_is_not_a_candidate(self):
         self.found.category = "Anahtar"
@@ -365,10 +436,47 @@ class MatchingTests(unittest.TestCase):
             self.assertEqual(get_notifications(student, db), [])
             self.assertEqual(mark_notifications_read(student, db)["updated"], 1)
             self.assertEqual(len(get_matches(student, db)), 0)
-            match.score = 59
+            match.score = MATCH_THRESHOLD - 1
             db.flush()
             self.assertEqual(get_matches(student, db), [])
             self.assertEqual(get_notifications(student, db), [])
+
+    def test_matching_category_color_and_location_is_visible_at_threshold(self):
+        engine = create_engine("sqlite:///:memory:")
+        Base.metadata.create_all(engine)
+        with Session(engine) as db:
+            student = User(email="student@test", display_name="Student", password_hash="hash", role="student")
+            staff = User(email="staff@test", display_name="Staff", password_hash="hash", role="security")
+            db.add_all([student, staff])
+            db.flush()
+            lost = LostReport(
+                owner_id=student.id,
+                title="Cüzdan",
+                category="Cüzdan",
+                color="Siyah",
+                location="İİBF, zemin kat",
+                faculty="İİBF",
+                lost_at=self.now,
+                status="OPEN",
+            )
+            found = FoundItem(
+                created_by=staff.id,
+                title="Cüzdan",
+                category="Cüzdan",
+                color="Siyah",
+                location="İİBF, zemin kat",
+                faculty="İİBF",
+                found_at=self.now + timedelta(days=8),
+                status="ACTIVE",
+            )
+            db.add_all([lost, found])
+            db.flush()
+
+            add_match_if_eligible(db, lost, found)
+
+            self.assertEqual(db.scalar(select(Match)).score, MATCH_THRESHOLD)
+            self.assertEqual(len(get_matches(student, db)), 1)
+            self.assertEqual(len(get_notifications(student, db)), 1)
 
     def test_weak_candidate_is_stored_without_notification_then_notifies_once_when_qualified(self):
         engine = create_engine("sqlite:///:memory:")
@@ -432,7 +540,7 @@ class MatchingTests(unittest.TestCase):
             db.flush()
             db.add_all([
                 Match(lost_report_id=lost.id, found_item_id=found_a.id, score=60, visual_score=None),
-                Match(lost_report_id=lost.id, found_item_id=found_b.id, score=59, visual_score=None),
+                Match(lost_report_id=lost.id, found_item_id=found_b.id, score=MATCH_THRESHOLD - 1, visual_score=None),
             ])
             db.commit()
             self.assertEqual([row["found_title"] for row in get_matches(student, db)], ["Found A"])
@@ -560,6 +668,29 @@ class MatchingTests(unittest.TestCase):
         self.assertIn("material", {column["name"] for column in inspect(engine).get_columns("lost_reports")})
         self.assertIn("claim_only", {column["name"] for column in inspect(engine).get_columns("lost_reports")})
         self.assertIn("material", {column["name"] for column in inspect(engine).get_columns("found_items")})
+
+    def test_empty_legacy_turkish_schema_is_recreated_without_admin_table(self):
+        engine = create_engine("sqlite:///:memory:")
+        with engine.begin() as connection:
+            connection.exec_driver_sql("CREATE TABLE ogrenciler (id INTEGER PRIMARY KEY)")
+            connection.exec_driver_sql("CREATE TABLE yoneticiler (id INTEGER PRIMARY KEY)")
+            connection.exec_driver_sql("CREATE TABLE guvenlik_personeli (id INTEGER PRIMARY KEY)")
+
+        migrate_schema(engine, Base.metadata)
+
+        self.assertEqual(set(inspect(engine).get_table_names()), set(Base.metadata.tables))
+
+    def test_legacy_turkish_schema_with_data_is_not_dropped(self):
+        engine = create_engine("sqlite:///:memory:")
+        with engine.begin() as connection:
+            connection.exec_driver_sql("CREATE TABLE yoneticiler (id INTEGER PRIMARY KEY)")
+            connection.exec_driver_sql("INSERT INTO yoneticiler VALUES (1)")
+
+        with self.assertRaisesRegex(RuntimeError, "veri içeren tablolar"):
+            migrate_schema(engine, Base.metadata)
+
+        with engine.connect() as connection:
+            self.assertEqual(connection.exec_driver_sql("SELECT COUNT(*) FROM yoneticiler").scalar_one(), 1)
 
 
 if __name__ == "__main__":

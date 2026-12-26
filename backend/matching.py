@@ -8,6 +8,7 @@ from zoneinfo import ZoneInfo
 
 
 MATCHING_ALGORITHM_VERSION = 5
+MATCH_THRESHOLD = 40
 WEIGHTS = {
     "visual": 40,
     "category": 20,

@@ -1,4 +1,4 @@
-import { api } from "./api.js";
+import { api } from "./api.js?v=10";
 
 const app = document.querySelector("#app");
 const dialogRoot = document.querySelector("#dialog-root");
@@ -7,9 +7,11 @@ const toastRegion = document.querySelector("#toast-region");
 const categories = ["Elektronik", "Cüzdan", "Öğrenci Kartı", "Anahtar", "Çanta", "Giyim", "Diğer"];
 const faculties = ["İİBF", "Mühendislik Fakültesi", "Edebiyat Fakültesi", "Tıp Fakültesi", "Merkez Kampüs", "Merkez Kütüphane", "Diğer"];
 const colors = ["Siyah", "Beyaz", "Gri", "Lacivert", "Mavi", "Kırmızı", "Bordo", "Yeşil", "Sarı", "Turuncu", "Kahverengi", "Bej", "Mor", "Pembe", "Çok Renkli / Diğer"];
+const CLAIM_THRESHOLD = 60;
 const state = {
   user: null,
   loginRole: "student",
+  authView: "login",
   page: "dashboard",
   filters: { query: "", category: "", faculty: "", dateFrom: "", dateTo: "" },
   photos: { lost: "", found: "" },
@@ -86,6 +88,7 @@ function showToast(message, type = "success") {
 
 function showLogin() {
   const student = state.loginRole === "student";
+  const registering = student && state.authView === "register";
   app.innerHTML = `
     <main class="login-page">
       <section class="login-hero">
@@ -106,24 +109,27 @@ function showLogin() {
 
       <section class="login-card" aria-labelledby="login-title">
         <p class="eyebrow">DEÜ · Kayıp eşya platformu</p>
-        <h2 id="login-title">${student ? "Hoş geldiniz" : "Güvenlik paneline giriş"}</h2>
-        <p>${student ? "Öğrenci hesabınızla devam edin ve kayıp eşya sürecinizi takip edin." : "Buluntu ilanlarını ve teslim işlemlerini yönetmek için giriş yapın."}</p>
+      <h2 id="login-title">${registering ? "Öğrenci hesabı oluştur" : student ? "Hoş geldiniz" : "Güvenlik paneline giriş"}</h2>
+      <p>${registering ? "DEÜ öğrenci e-postanızla kayıt olun." : student ? "Öğrenci hesabınızla devam edin ve kayıp eşya sürecinizi takip edin." : "Buluntu ilanlarını ve teslim işlemlerini yönetmek için giriş yapın."}</p>
         <div class="role-switch" role="group" aria-label="Giriş türü">
           <button type="button" data-action="login-role" data-role="student" aria-pressed="${student}">Öğrenci</button>
           <button type="button" data-action="login-role" data-role="staff" aria-pressed="${!student}">Güvenlik</button>
         </div>
-        <form id="login-form" class="form-stack">
-          <label class="field">${student ? "DEÜ öğrenci e-postası" : api.mode === "remote" ? "Yetkili e-posta adresi" : "Güvenlik kullanıcı adı"}
-            <input name="identity" type="${student || api.mode === "remote" ? "email" : "text"}" autocomplete="username" placeholder="${student ? "ad.soyad@ogr.deu.edu.tr" : api.mode === "remote" ? "yetkili@deu.edu.tr" : "Kullanıcı adınızı girin"}" required>
-          </label>
+      <form id="${registering ? "register-form" : "login-form"}" class="form-stack">
+        ${registering ? `<label class="field">Ad soyad
+          <input name="display_name" type="text" autocomplete="name" maxlength="120" placeholder="Adınız ve soyadınız" required>
+        </label>` : ""}
+        <label class="field">${student ? "DEÜ öğrenci e-postası" : "Yetkili e-posta adresi"}
+          <input name="identity" type="email" autocomplete="${registering ? "email" : "username"}" placeholder="${student ? "ad.soyad@ogr.deu.edu.tr" : "yetkili@deu.edu.tr"}" required>
+        </label>
           <label class="field">Şifre
-            <input name="password" type="password" autocomplete="current-password" placeholder="Şifrenizi girin" required>
+          <input name="password" type="password" autocomplete="${registering ? "new-password" : "current-password"}" minlength="${registering ? 10 : 1}" maxlength="256" placeholder="${registering ? "En az 10 karakter" : "Şifrenizi girin"}" required>
           </label>
-          <div id="login-error" class="form-error hidden" role="alert"></div>
-          <button type="submit" class="button button-primary button-full">${student ? "Öğrenci olarak giriş yap" : "Güvenlik paneline gir"} ${icon("arrow")}</button>
+        <div id="${registering ? "register-error" : "login-error"}" class="form-error hidden" role="alert"></div>
+        <button type="submit" class="button button-primary button-full">${registering ? "Kayıt ol" : student ? "Öğrenci olarak giriş yap" : "Güvenlik paneline gir"} ${icon("arrow")}</button>
         </form>
-        ${api.mode === "demo" ? `<div class="demo-hint">${icon("info")}<div><strong>Demo giriş bilgileri</strong><br>${student ? "deniz.yilmaz@ogr.deu.edu.tr · DEUdemo2026!" : "guvenlik · DEUdemo2026!"}<br><span>Bu prototip yerel demo verileri kullanır.</span></div></div><button type="button" class="button button-ghost button-full demo-fill" data-action="fill-demo">Örnek hesapla doldur</button>` : ""}
-        <p class="login-footnote">${api.mode === "demo" ? student ? "@ogr.deu.edu.tr alan adı kontrol edilir. Gerçek okul hesabı doğrulaması bu demoda etkin değildir." : "Güvenlik kullanıcı adı ve şifresi demo amaçlıdır." : "Giriş, FastAPI oturum servisiyle doğrulanır."}</p>
+      ${student && api.mode === "remote" ? `<p class="auth-switch">${registering ? "Zaten hesabınız var?" : "Hesabınız yok mu?"} <button type="button" class="text-button" data-action="auth-view" data-view="${registering ? "login" : "register"}">${registering ? "Giriş yapın" : "Kayıt olun"}</button></p>` : ""}
+      <p class="login-footnote">${api.mode === "remote" ? "Giriş ve öğrenci kaydı sunucu üzerinden doğrulanır." : "Giriş ve kayıt için sunucu bağlantısı gereklidir."}</p>
       </section>
     </main>`;
 }
@@ -206,7 +212,7 @@ function renderShell(content) {
             <button type="button" class="button button-ghost topbar-logout" data-action="logout" aria-label="Çıkış yap">${icon("logout")}</button>
           </div>
         </header>
-        <main class="page-content">${content}<footer class="page-footer">DEÜ Kayıp-Buluntu · ${api.mode === "demo" ? "Demo prototip" : "FastAPI servisi"} · Eşleşme puanı kesin sahiplik anlamına gelmez.</footer></main>
+        <main class="page-content">${content}<footer class="page-footer">DEÜ Kayıp-Buluntu · ${api.mode === "remote" ? "FastAPI servisi" : "Sunucu bağlantısı yok"} · Eşleşme puanı kesin sahiplik anlamına gelmez.</footer></main>
       </div>
     </div>`;
 }
@@ -223,12 +229,69 @@ function actionCard(title, description, iconName, page, tone = "") {
   return `<button type="button" class="action-card" data-action="navigate" data-page="${page}"><span class="action-icon ${tone}">${icon(iconName)}</span><strong>${title}</strong><span>${description}</span></button>`;
 }
 
+function renderDeliveryAnimation() {
+  return `
+    <div class="deu-delivery-visual" aria-hidden="true">
+      <svg class="deu-delivery-scene" viewBox="0 0 360 200">
+        <path d="M22 154h316" fill="none" stroke="#d8e0ec" stroke-width="2"/>
+        <path d="M50 154V91h62v63M58 103h46M58 114h46M58 125h46" fill="#e9eef8" stroke="#ccd6e6" stroke-width="2"/>
+        <path d="M244 154V78h57v76M252 91h41M252 102h41M252 113h41" fill="#edf1f7" stroke="#ccd6e6" stroke-width="2"/>
+        <path d="M38 154h28M294 154h30" fill="none" stroke="#a9b8cb" stroke-width="3" stroke-linecap="round"/>
+        <circle cx="181" cy="40" r="13" fill="#fff3d8"/>
+        <path d="M176 40h10M181 35v10" stroke="#e9a326" stroke-width="2" stroke-linecap="round"/>
+
+        <g class="deu-student">
+          <path d="M92 105c-12 0-19 9-19 21v17h38v-17c0-12-7-21-19-21Z" fill="#4774b8"/>
+          <path d="M75 111c-11 0-15 8-15 19v13h14" fill="#e9a326"/>
+          <path d="M77 139h14l-2 16H76Z M97 139h14l6 16H99Z" fill="#263c5a"/>
+          <circle cx="92" cy="91" r="14" fill="#e9b18c"/>
+          <path d="M78 89c1-13 22-18 29-4l-1 7c-5-3-10-7-15-8-3 4-7 6-13 6Z" fill="#33445d"/>
+          <path d="M105 115c9 4 14 10 18 17" fill="none" stroke="#e9b18c" stroke-width="6" stroke-linecap="round"/>
+          <rect x="119" y="126" width="12" height="19" rx="3" fill="#263c5a"/>
+          <rect x="122" y="129" width="6" height="11" rx="1.5" fill="#dcecff"/>
+        </g>
+
+        <g class="deu-guard">
+          <path d="M269 103c-13 0-21 9-21 22v18h42v-18c0-13-8-22-21-22Z" fill="#31547f"/>
+          <path d="M253 139h15l-1 16h-14Z M271 139h15l2 16h-15Z" fill="#263c5a"/>
+          <circle cx="269" cy="89" r="14" fill="#e9b18c"/>
+          <path d="M255 86c1-13 25-16 29-2v7h-5l-4-7c-5 3-12 4-20 2Z" fill="#33445d"/>
+          <path d="M248 79h42l-4-8h-34Z" fill="#31547f"/>
+          <path d="M252 114c-10 5-15 11-19 18" fill="none" stroke="#e9b18c" stroke-width="6" stroke-linecap="round"/>
+        </g>
+
+        <g class="deu-signal">
+          <path d="M135 124c6-7 15-7 21 0M139 129c4-4 9-4 13 0" fill="none" stroke="#e9a326" stroke-width="2.5" stroke-linecap="round"/>
+          <circle cx="145.5" cy="133" r="2" fill="#e9a326"/>
+        </g>
+
+        <g class="deu-code-badge">
+          <rect x="123" y="59" width="112" height="28" rx="14" fill="#fff" stroke="#cbd7e8"/>
+          <circle cx="138" cy="73" r="4.5" fill="#f0ad37"/>
+          <text x="181" y="77" text-anchor="middle" fill="#263c5a" font-size="11" font-family="Arial, sans-serif" font-weight="700">DEU-XXXX</text>
+        </g>
+
+        <g class="deu-transfer-item">
+          <rect x="215" y="124" width="20" height="16" rx="3" fill="#e9a326"/>
+          <path d="M220 124v-4c0-6 10-6 10 0v4" fill="none" stroke="#c98617" stroke-width="2"/>
+          <path d="M225 128v7" stroke="#fff4d8" stroke-width="2" stroke-linecap="round"/>
+        </g>
+
+        <g class="deu-delivered-badge">
+          <rect x="135" y="95" width="100" height="28" rx="14" fill="#e5f6e9" stroke="#9edaae"/>
+          <path d="m148 109 4 4 7-8" fill="none" stroke="#15803d" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+          <text x="193" y="113" text-anchor="middle" fill="#166534" font-size="8" font-family="Arial, sans-serif" font-weight="700">TESLİM EDİLDİ</text>
+        </g>
+      </svg>
+    </div>`;
+}
+
 async function renderStudentDashboard() {
   const dashboard = await api.getDashboard(state.user.id);
   return `
     <section class="welcome-banner">
       <div class="welcome-copy"><p class="eyebrow">Merhaba, ${escapeHtml(state.user.name.split(" ")[0])}</p><h1>Eşyalarınızı birlikte bulalım.</h1><p>Kayıp ilanlarınızı paylaşın, kampüsteki buluntuları inceleyin ve size önerilen eşleşmeleri kaçırmayın.</p></div>
-      <div class="welcome-decoration">${icon("sparkle", "icon-lg")}</div>
+      ${renderDeliveryAnimation()}
     </section>
     <section class="stats-grid" aria-label="Özet istatistikler">
       ${statCard("Açık kayıp ilanım", dashboard.lostCount, "file", "blue")}
@@ -258,7 +321,7 @@ async function renderStaffDashboard() {
   return `
     <section class="welcome-banner staff-welcome">
       <div class="welcome-copy"><p class="eyebrow">GÜVENLİK VE EŞYA YÖNETİMİ</p><h1>Kampüs buluntuları kontrolünüzde.</h1><p>Yeni buluntu kaydı oluşturun, olası eşleşmeleri gözden geçirin ve teslim sürecini güvenle tamamlayın.</p></div>
-      <div class="welcome-decoration">${icon("shield", "icon-lg")}</div>
+      ${renderDeliveryAnimation()}
     </section>
     <section class="stats-grid" aria-label="Özet istatistikler">
       ${statCard("Aktif buluntu ilanı", dashboard.foundCount, "box", "green")}
@@ -297,7 +360,7 @@ function statusPill(status) {
 function itemArt(item) {
   const image = item.image
     ? `<img src="${escapeHtml(item.image)}" alt="${escapeHtml(item.title)} fotoğrafı">`
-    : `${icon(item.icon || "box", "icon-lg")}<span class="art-tag">${escapeHtml(item.category)}</span>`;
+    : icon(item.icon || "box", "icon-lg");
   const tone = item.category === "Cüzdan" ? "tone-amber" : item.category === "Elektronik" ? "tone-blue" : "tone-green";
   return `<div class="item-art ${tone}">${image}</div>`;
 }
@@ -311,6 +374,7 @@ function itemCard(item, options = {}) {
     <article class="item-card">
       ${itemArt(item)}
       <div class="item-body">
+        <span class="item-category">${escapeHtml(item.category)}</span>
         <div class="item-title-row"><h3 class="item-title">${escapeHtml(item.title)}</h3>${statusPill(item.status)}</div>
         <p class="item-subtitle">${escapeHtml(item.features || item.description || "Açıklama eklenmemiş.")}</p>
         <div class="item-meta">
@@ -326,35 +390,23 @@ function renderMatchCard(match, staff = false) {
   const foundTitle = match.found?.title || "Buluntu ilanı";
   const lostTitle = match.lost?.title || "Kayıp ilanı";
   const foundLocation = match.found?.faculty || match.found?.location || match.desk || "Konum belirtilmedi";
+  const foundCategory = match.found?.category || match.lost?.category || "Eşleşme";
   const summary = match.found?.features || match.found?.description || "Kategori, konum ve zaman bilgileri benzerlik gösteriyor.";
+  const foundPhoto = match.found?.image
+    ? `<img class="match-list-photo" src="${escapeHtml(match.found.image)}" alt="${escapeHtml(foundTitle)} fotoğrafı">`
+    : `<div class="match-list-photo-empty">${icon(match.found?.icon || "box", "icon-lg")}</div>`;
   return `
     <article class="match-card">
-      <div class="match-score">${match.score}%<small>${matchLevelLabel(match.level)}</small></div>
+      <div class="match-visual">${foundPhoto}</div>
       <div class="match-main">
-        <h3>${escapeHtml(foundTitle)}</h3>
+        <span class="match-category">${escapeHtml(foundCategory)}</span>
+        <div class="match-title-row"><h3>${escapeHtml(foundTitle)}</h3><div class="match-score">${match.score}%<small>${matchLevelLabel(match.level)}</small></div></div>
         <p>${staff ? `Öğrenci ilanı: ${escapeHtml(lostTitle)}` : `“${escapeHtml(lostTitle)}” ilanınızla olası eşleşme`}</p>
-        <div class="match-progress"><div class="progress-track"><div class="progress-fill" style="width:${Math.min(match.score, 100)}%"></div></div><span>${match.visualScore == null ? "Görsel verisi yok" : `Görsel %${match.visualScore}`}</span></div>
-        <div class="match-inline-meta"><span>${escapeHtml(foundLocation)}</span><span>${escapeHtml(summary)}</span></div>
-        <div class="match-reliability">Veri kapsamı %${match.coverage ?? 0} · ${confidenceLabel(match.confidence)} güvenilirlik</div>
-        ${renderInlineBreakdown(match)}
+        <div class="match-inline-meta"><span>${escapeHtml(foundLocation)}</span><span>${formatDate(match.found?.foundAt || match.lost?.lostAt)}</span></div>
+        <p class="match-summary">${escapeHtml(summary)}</p>
       </div>
       <button type="button" class="button button-secondary button-sm" data-action="${staff ? "staff-match-detail" : "match-detail"}" data-id="${match.id}">İncele</button>
     </article>`;
-}
-
-function renderInlineBreakdown(match) {
-  const labels = [
-    ["visual", "Görsel"],
-    ["category", "Kategori"],
-    ["color", "Renk"],
-    ["features", "Özellik"],
-    ["location", "Konum"],
-    ["time", "Tarih"],
-  ];
-  return `<div class="match-inline-breakdown" aria-label="Eşleşme puan kırılımı">${labels.map(([key, label]) => {
-    const component = match.breakdown?.[key] || { score: 0, max: 0, available: false };
-    return `<span>${label} <strong>${component.available ? `${component.score}/${component.max}` : "Eksik"}</strong></span>`;
-  }).join("")}</div>`;
 }
 
 function renderDetailedBreakdown(match) {
@@ -449,7 +501,6 @@ function itemForm(mode) {
         <label class="field"> ${title}<input name="title" maxlength="120" placeholder="${lost ? "Örn. siyah deri cüzdan" : "Örn. beyaz kablosuz kulaklık"}" required></label>
         <label class="field">Kategori<select name="category" required>${selectOptions(categories, "", "Kategori seçin")}</select></label>
         <label class="field">Renk<select name="color">${selectOptions(colors, "", "Renk seçin")}</select></label>
-        <label class="field">Malzeme<input name="material" maxlength="120" placeholder="Örn. deri, plastik, kumaş"></label>
         <label class="field">Fakülte / bina<select name="faculty" required>${selectOptions(faculties, "", "Konum seçin")}</select></label>
         <label class="field">Tam konum<input name="location" maxlength="160" placeholder="Örn. İİBF, zemin kat" required></label>
         <label class="field">${dateLabel}<input name="date" type="datetime-local" value="${localDateTimeValue()}" required></label>
@@ -481,10 +532,11 @@ async function renderMatches() {
   const matches = await api.getMatches(state.user.id);
   return `
     ${pageHeading("Eşleşme bildirimleri", "Sistem, kayıp ilanlarınızı yeni buluntu kayıtlarıyla karşılaştırır.")}
-    <div class="notice-banner">${icon("info")}<span>Yalnızca 60/100 ve üzeri puanlı eşleşmeler gösterilir. Puan eksik bilgileri tamamlanmış gibi saymaz; aynı buluntu ilanı birden fazla kayıp ilanıyla eşleşebilir. Benzerlik kesin sahiplik anlamına gelmez.</span></div>
+    <div class="notice-banner">${icon("info")}<span>Yalnızca 40/100 ve üzeri puanlı eşleşmeler gösterilir. Puan eksik bilgileri tamamlanmış gibi saymaz; aynı buluntu ilanı birden fazla kayıp ilanıyla eşleşebilir. Benzerlik kesin sahiplik anlamına gelmez.</span></div>
     ${matches.length ? `<div class="match-list">${matches.map((match) => `
-      ${renderMatchCard(match)}
-      <div class="match-action-row"><span>${escapeHtml(match.found?.faculty || "")} · ${formatDate(match.found?.foundAt)}</span><button class="button button-primary button-sm" data-action="claim-match" data-id="${match.id}">Teslim almak istiyorum ${icon("arrow", "icon-sm")}</button></div>`).join("")}</div>` : emptyState("Yeni eşleşme yok", "Yeni bir buluntu ilanı eklendiğinde size burada bildireceğiz.", "sparkle")}`;
+      <div class="match-result">${renderMatchCard(match)}
+        <div class="match-action-row"><span>${escapeHtml(match.found?.faculty || "")} · ${formatDate(match.found?.foundAt)}</span>${match.score >= CLAIM_THRESHOLD ? `<button class="button button-primary button-sm" data-action="claim-match" data-id="${match.id}">Teslim almak istiyorum ${icon("arrow", "icon-sm")}</button>` : `<span class="field-hint">Teslim talebi için en az ${CLAIM_THRESHOLD} puan gerekir</span>`}</div>
+      </div>`).join("")}</div>` : emptyState("Yeni eşleşme yok", "Yeni bir buluntu ilanı eklendiğinde size burada bildireceğiz.", "sparkle")}`;
 }
 
 async function renderNotifications() {
@@ -546,7 +598,7 @@ async function renderStaffMatches() {
   const matches = await api.getStaffMatches();
   return `
     ${pageHeading("Olası eşleşmeler", "Sistemin eşleştirdiği kayıp ve buluntu ilanlarını inceleyin.")}
-    <div class="notice-banner">${icon("info")}<span>Yalnızca 60/100 ve üzeri puanlı eşleşmeler gösterilir. Bir buluntu ilanı birden fazla kayıp ilanıyla eşleşebilir. Teslim öncesinde öğrencinin beyanını ve eşyayı doğrulayın.</span></div>
+    <div class="notice-banner">${icon("info")}<span>Yalnızca 40/100 ve üzeri puanlı eşleşmeler gösterilir. Bir buluntu ilanı birden fazla kayıp ilanıyla eşleşebilir. Teslim öncesinde öğrencinin beyanını ve eşyayı doğrulayın.</span></div>
     ${matches.length ? `<div class="match-list">${matches.map((match) => renderMatchCard(match, true)).join("")}</div>` : emptyState("Olası eşleşme yok", "Yeni kayıp ve buluntu ilanları geldikçe eşleşmeler burada görünür.", "sparkle")}`;
 }
 
@@ -755,6 +807,28 @@ async function handleSubmit(event) {
     return;
   }
 
+  if (form.id === "register-form") {
+    const errorBox = document.querySelector("#register-error");
+    errorBox?.classList.add("hidden");
+    try {
+      const values = readForm(form);
+      state.user = await api.register({
+        displayName: values.display_name,
+        email: values.identity,
+        password: values.password,
+      });
+      state.page = "dashboard";
+      await render();
+      showToast(`Hoş geldiniz, ${state.user.name}.`);
+    } catch (error) {
+      if (errorBox) {
+        errorBox.textContent = error.message;
+        errorBox.classList.remove("hidden");
+      }
+    }
+    return;
+  }
+
   if (form.id === "found-filter-form") {
     const filters = readForm(form);
     state.filters = { ...state.filters, ...filters };
@@ -770,7 +844,6 @@ async function handleSubmit(event) {
       title: values.title,
       category: values.category,
       color: values.color || "",
-      material: values.material || "",
       features: values.features || "",
       faculty: values.faculty,
       location: values.location,
@@ -813,13 +886,11 @@ async function handleClick(event) {
 
   if (action === "login-role") {
     state.loginRole = role;
+    if (role !== "student") state.authView = "login";
     showLogin();
-  } else if (action === "fill-demo") {
-    const identity = document.querySelector('[name="identity"]');
-    const password = document.querySelector('[name="password"]');
-    if (identity) identity.value = state.loginRole === "student" ? "deniz.yilmaz@ogr.deu.edu.tr" : "guvenlik";
-    if (password) password.value = "DEUdemo2026!";
-    identity?.focus();
+  } else if (action === "auth-view") {
+    state.authView = target.dataset.view === "register" ? "register" : "login";
+    showLogin();
   } else if (action === "navigate") {
     closeModal();
     showPage(page);
@@ -827,6 +898,7 @@ async function handleClick(event) {
     await api.logout();
     state.user = null;
     state.page = "dashboard";
+    state.authView = "login";
     showLogin();
   } else if (action === "retry") {
     await render();
@@ -980,7 +1052,7 @@ async function openFoundDetail(foundId, match = null) {
         <h2 id="modal-title">${escapeHtml(item.title)}</h2>
         <p>${escapeHtml(item.description || item.features || "Bu ilan için ek açıklama bulunmuyor.")}</p>
         <div class="modal-details">
-          ${detailCell("Kategori", item.category)}${detailCell("Renk", item.color || "Belirtilmedi")}${detailCell("Malzeme", item.material || "Belirtilmedi")}
+          ${detailCell("Kategori", item.category)}${detailCell("Renk", item.color || "Belirtilmedi")}
           ${detailCell("Fakülte / bina", item.faculty)}${detailCell("Bulunduğu yer", item.location)}
           ${detailCell("Bulunma zamanı", formatDate(item.foundAt))}
         </div>
@@ -1015,7 +1087,7 @@ function openLostDetail(id) {
           <button class="modal-close" data-action="close-modal" aria-label="Kapat">${icon("close")}</button>
           ${item.image ? `<img class="modal-photo" src="${escapeHtml(item.image)}" alt="${escapeHtml(item.title)}">` : `<div class="modal-art">${icon("file", "icon-lg")}<span>Özel kayıp ilanı</span></div>`}
           <h2 id="modal-title">${escapeHtml(item.title)}</h2><p>${escapeHtml(item.description || item.features || "")}</p>
-          <div class="modal-details">${detailCell("Durum", item.status)}${detailCell("Kategori", item.category)}${detailCell("Renk", item.color)}${detailCell("Malzeme", item.material)}${detailCell("Son görüldüğü yer", item.location)}${detailCell("Tarih", formatDate(item.lostAt))}</div>
+          <div class="modal-details">${detailCell("Durum", item.status)}${detailCell("Kategori", item.category)}${detailCell("Renk", item.color)}${detailCell("Son görüldüğü yer", item.location)}${detailCell("Tarih", formatDate(item.lostAt))}</div>
           <p class="field-hint">Bu ilan diğer öğrencilere açık değildir.</p>
         </section>
       </div>`;
@@ -1033,8 +1105,8 @@ function openStaffMatchDetail(match) {
         <h2 id="modal-title">${escapeHtml(found.title || "Buluntu")} ↔ ${escapeHtml(lost.title || "Kayıp ilanı")}</h2>
         <p>Öğrenci: ${escapeHtml(match.student || (lost.userId === "student-demo" ? "Deniz Yılmaz" : "Öğrenci"))}</p>
         <div class="match-item-pair">
-          <section class="match-item-summary"><h3>Öğrencinin kayıp ilanı</h3>${itemArt(lost)}<p>${escapeHtml(lost.features || lost.description || "Açıklama eklenmemiş.")}</p><div class="modal-details">${detailCell("Kategori", lost.category)}${detailCell("Renk", lost.color)}${detailCell("Malzeme", lost.material)}${detailCell("Fakülte / konum", [lost.faculty, lost.location].filter(Boolean).join(" · "))}${detailCell("Kayıp zamanı", formatDate(lost.lostAt))}</div></section>
-          <section class="match-item-summary"><h3>Güvenliğin buluntu ilanı</h3>${itemArt(found)}<p>${escapeHtml(found.features || found.description || "Açıklama eklenmemiş.")}</p><div class="modal-details">${detailCell("Kategori", found.category)}${detailCell("Renk", found.color)}${detailCell("Malzeme", found.material)}${detailCell("Fakülte / konum", [found.faculty, found.location].filter(Boolean).join(" · "))}${detailCell("Bulunma zamanı", formatDate(found.foundAt))}</div></section>
+          <section class="match-item-summary"><h3>Öğrencinin kayıp ilanı</h3>${itemArt(lost)}<p>${escapeHtml(lost.features || lost.description || "Açıklama eklenmemiş.")}</p><div class="modal-details">${detailCell("Kategori", lost.category)}${detailCell("Renk", lost.color)}${detailCell("Fakülte / konum", [lost.faculty, lost.location].filter(Boolean).join(" · "))}${detailCell("Kayıp zamanı", formatDate(lost.lostAt))}</div></section>
+          <section class="match-item-summary"><h3>Güvenliğin buluntu ilanı</h3>${itemArt(found)}<p>${escapeHtml(found.features || found.description || "Açıklama eklenmemiş.")}</p><div class="modal-details">${detailCell("Kategori", found.category)}${detailCell("Renk", found.color)}${detailCell("Fakülte / konum", [found.faculty, found.location].filter(Boolean).join(" · "))}${detailCell("Bulunma zamanı", formatDate(found.foundAt))}</div></section>
         </div>
         ${renderDetailedBreakdown(match)}
         <div class="notice-banner">${icon("info")}<span>Eşleşme olasılık önerisidir; sahiplik teslim öncesinde doğrulanmalıdır.</span></div>

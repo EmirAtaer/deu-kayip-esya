@@ -11,16 +11,29 @@ from typing import Annotated, Literal
 from uuid import uuid4
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, Response, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from PIL import Image, UnidentifiedImageError
 from pydantic import BaseModel, Field
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, UniqueConstraint, create_engine, delete, select
+from sqlalchemy import (
+    Boolean,
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    Integer,
+    String,
+    UniqueConstraint,
+    create_engine,
+    delete,
+    select,
+)
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 
 from backend.image_similarity import ImageSimilarityError, ImageSimilarityService, similarity_from_images
 from backend.matching import (
     MATCHING_ALGORITHM_VERSION,
+    MATCH_THRESHOLD,
     calculate_score,
     calculate_score_breakdown,
     score_match,
@@ -31,16 +44,16 @@ from backend.migrations import migrate_schema
 ROOT_DIR = Path(__file__).resolve().parent.parent
 UPLOAD_DIR = Path(os.getenv("UPLOAD_DIR", str(ROOT_DIR / "backend" / "uploads"))).resolve()
 FRONTEND_DIR = ROOT_DIR / "frontend"
-DATABASE_URL = os.getenv("DATABASE_URL", f"sqlite:///{ROOT_DIR / 'backend' / 'deu_kayip_esya.db'}")
+DATABASE_URL = os.getenv("DATABASE_URL")
+if not DATABASE_URL or not DATABASE_URL.startswith("mysql+pymysql://"):
+    raise RuntimeError("Uygulama için MySQL DATABASE_URL ayarlanmalıdır.")
 SESSION_COOKIE = "deu_session"
 SESSION_HOURS = 12
 MAX_IMAGE_BYTES = 5 * 1024 * 1024
-MATCH_THRESHOLD = 60
+CLAIM_THRESHOLD = 60
+ITEM_CATEGORIES = ("Elektronik", "Cüzdan", "Öğrenci Kartı", "Anahtar", "Çanta", "Giyim", "Diğer")
 
-engine_options = {"pool_pre_ping": True}
-if DATABASE_URL.startswith("sqlite"):
-    engine_options["connect_args"] = {"check_same_thread": False}
-engine = create_engine(DATABASE_URL, **engine_options)
+engine = create_engine(DATABASE_URL, pool_pre_ping=True)
 SessionLocal = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
 image_similarity_service = ImageSimilarityService(UPLOAD_DIR)
 
@@ -49,36 +62,88 @@ class Base(DeclarativeBase):
     pass
 
 
-class User(Base):
-    __tablename__ = "users"
+class Faculty(Base):
+    __tablename__ = "fakulteler"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(120), unique=True)
+    campus: Mapped[str] = mapped_column(String(120), default="")
+    location: Mapped[str] = mapped_column(String(160), default="")
+
+
+class ItemCategory(Base):
+    __tablename__ = "esya_kategorileri"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(60), unique=True)
+
+
+class Student(Base):
+    __tablename__ = "ogrenciler"
 
     id: Mapped[int] = mapped_column(primary_key=True)
     email: Mapped[str] = mapped_column(String(320), unique=True, index=True)
     display_name: Mapped[str] = mapped_column(String(120))
     password_hash: Mapped[str] = mapped_column(String(256))
-    role: Mapped[str] = mapped_column(String(16), index=True)
+    faculty_id: Mapped[int | None] = mapped_column(ForeignKey("fakulteler.id"), nullable=True)
+
+    @property
+    def role(self) -> str:
+        return "student"
+
+
+class SecurityStaff(Base):
+    __tablename__ = "guvenlik_personeli"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    email: Mapped[str] = mapped_column(String(320), unique=True, index=True)
+    display_name: Mapped[str] = mapped_column(String(120))
+    password_hash: Mapped[str] = mapped_column(String(256))
+    is_admin: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    authorized_by_id: Mapped[int | None] = mapped_column(
+        ForeignKey("guvenlik_personeli.id"), nullable=True, index=True
+    )
+
+    @property
+    def role(self) -> str:
+        return "admin" if self.is_admin else "security"
 
 
 class LoginSession(Base):
-    __tablename__ = "login_sessions"
+    __tablename__ = "kullanici_oturumlari"
+    __table_args__ = (
+        CheckConstraint(
+            "(student_id IS NOT NULL AND security_staff_id IS NULL) OR "
+            "(student_id IS NULL AND security_staff_id IS NOT NULL)",
+            name="ck_oturum_exactly_one_account",
+        ),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     token_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
-    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    student_id: Mapped[int | None] = mapped_column(ForeignKey("ogrenciler.id", ondelete="CASCADE"), nullable=True)
+    security_staff_id: Mapped[int | None] = mapped_column(
+        ForeignKey("guvenlik_personeli.id", ondelete="CASCADE"), nullable=True
+    )
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
 
 
+AuthenticatedUser = Student | SecurityStaff
+
+
 class LostReport(Base):
-    __tablename__ = "lost_reports"
+    __tablename__ = "kayip_ilanlari"
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    owner_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    owner_id: Mapped[int] = mapped_column(ForeignKey("ogrenciler.id"), index=True)
     title: Mapped[str] = mapped_column(String(120))
     category: Mapped[str] = mapped_column(String(60), index=True)
+    category_id: Mapped[int | None] = mapped_column(ForeignKey("esya_kategorileri.id"), nullable=True, index=True)
     color: Mapped[str] = mapped_column(String(60), default="")
     material: Mapped[str] = mapped_column(String(120), default="")
     description: Mapped[str] = mapped_column(String(1000), default="")
     faculty: Mapped[str] = mapped_column(String(120), default="")
+    faculty_id: Mapped[int | None] = mapped_column(ForeignKey("fakulteler.id"), nullable=True, index=True)
     location: Mapped[str] = mapped_column(String(160))
     lost_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
     image_name: Mapped[str | None] = mapped_column(String(80), nullable=True)
@@ -87,40 +152,41 @@ class LostReport(Base):
 
 
 class FoundItem(Base):
-    __tablename__ = "found_items"
+    __tablename__ = "buluntu_ilanlari"
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    created_by: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    created_by: Mapped[int] = mapped_column(ForeignKey("guvenlik_personeli.id"), index=True)
     title: Mapped[str] = mapped_column(String(120))
     category: Mapped[str] = mapped_column(String(60), index=True)
+    category_id: Mapped[int | None] = mapped_column(ForeignKey("esya_kategorileri.id"), nullable=True, index=True)
     color: Mapped[str] = mapped_column(String(60), default="")
     material: Mapped[str] = mapped_column(String(120), default="")
     description: Mapped[str] = mapped_column(String(1000), default="")
     faculty: Mapped[str] = mapped_column(String(120), default="")
+    faculty_id: Mapped[int | None] = mapped_column(ForeignKey("fakulteler.id"), nullable=True, index=True)
     location: Mapped[str] = mapped_column(String(160))
     found_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
     image_name: Mapped[str | None] = mapped_column(String(80), nullable=True)
     status: Mapped[str] = mapped_column(String(24), default="ACTIVE", index=True)
 
-
 class Match(Base):
-    __tablename__ = "matches"
+    __tablename__ = "eslesmeler"
     __table_args__ = (UniqueConstraint("lost_report_id", "found_item_id"),)
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    lost_report_id: Mapped[int] = mapped_column(ForeignKey("lost_reports.id"), index=True)
-    found_item_id: Mapped[int] = mapped_column(ForeignKey("found_items.id"), index=True)
+    lost_report_id: Mapped[int] = mapped_column(ForeignKey("kayip_ilanlari.id"), index=True)
+    found_item_id: Mapped[int] = mapped_column(ForeignKey("buluntu_ilanlari.id"), index=True)
     score: Mapped[int] = mapped_column(Integer)
     visual_score: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
 
 class Notification(Base):
-    __tablename__ = "notifications"
+    __tablename__ = "bildirimler"
     __table_args__ = (UniqueConstraint("student_id", "match_id"),)
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    student_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
-    match_id: Mapped[int] = mapped_column(ForeignKey("matches.id", ondelete="CASCADE"), index=True)
+    student_id: Mapped[int] = mapped_column(ForeignKey("ogrenciler.id", ondelete="CASCADE"), index=True)
+    match_id: Mapped[int] = mapped_column(ForeignKey("eslesmeler.id", ondelete="CASCADE"), index=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), index=True
     )
@@ -128,18 +194,18 @@ class Notification(Base):
 
 
 class SystemSetting(Base):
-    __tablename__ = "system_settings"
+    __tablename__ = "sistem_ayarlari"
 
     key: Mapped[str] = mapped_column(String(100), primary_key=True)
     value: Mapped[str] = mapped_column(String(100))
 
 
 class Claim(Base):
-    __tablename__ = "claims"
+    __tablename__ = "teslim_kodlari"
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    match_id: Mapped[int] = mapped_column(ForeignKey("matches.id"), index=True)
-    student_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    match_id: Mapped[int] = mapped_column(ForeignKey("eslesmeler.id"), index=True)
+    student_id: Mapped[int] = mapped_column(ForeignKey("ogrenciler.id"), index=True)
     delivery_code: Mapped[str] = mapped_column(String(12), unique=True, index=True)
     status: Mapped[str] = mapped_column(String(24), default="PENDING", index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
@@ -174,6 +240,18 @@ class DeliveryVerification(BaseModel):
 
 
 app = FastAPI(title="DEÜ Kayıp-Buluntu Sistemi")
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[
+        "http://127.0.0.1:5500",
+        "http://localhost:5500",
+        "http://127.0.0.1:8000",
+        "http://localhost:8000",
+    ],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 
 def get_db():
@@ -214,14 +292,25 @@ def datetime_data(value: datetime) -> str:
     return as_utc(value).isoformat()
 
 
-def public_user(user: User) -> dict:
+def public_user(user: AuthenticatedUser) -> dict:
     return {"id": user.id, "email": user.email, "display_name": user.display_name, "role": user.role}
 
 
-def establish_session(response: Response, db: Session, user: User) -> None:
+def session_account_column(user: AuthenticatedUser):
+    if isinstance(user, Student):
+        return LoginSession.student_id
+    return LoginSession.security_staff_id
+
+
+def establish_session(response: Response, db: Session, user: AuthenticatedUser) -> None:
     raw_token = secrets.token_urlsafe(32)
     expires_at = datetime.now(timezone.utc) + timedelta(hours=SESSION_HOURS)
-    db.add(LoginSession(token_hash=token_digest(raw_token), user_id=user.id, expires_at=expires_at))
+    values = {
+        "token_hash": token_digest(raw_token),
+        "expires_at": expires_at,
+        session_account_column(user).key: user.id,
+    }
+    db.add(LoginSession(**values))
     db.commit()
     response.set_cookie(
         SESSION_COOKIE,
@@ -237,7 +326,7 @@ def establish_session(response: Response, db: Session, user: User) -> None:
 def get_current_user(
     request: Request,
     db: Annotated[Session, Depends(get_db)],
-) -> User:
+) -> AuthenticatedUser:
     token = request.cookies.get(SESSION_COOKIE)
     if not token:
         raise HTTPException(status_code=401, detail="Oturum açmanız gerekiyor.")
@@ -247,14 +336,22 @@ def get_current_user(
     expires_at = as_utc(login_session.expires_at)
     if expires_at <= datetime.now(timezone.utc):
         raise HTTPException(status_code=401, detail="Oturumunuz sona erdi.")
-    user = db.get(User, login_session.user_id)
+    account_refs = [
+        (Student, login_session.student_id),
+        (SecurityStaff, login_session.security_staff_id),
+    ]
+    linked_accounts = [(model, account_id) for model, account_id in account_refs if account_id is not None]
+    if len(linked_accounts) != 1:
+        raise HTTPException(status_code=401, detail="Oturum hesabı geçersiz.")
+    model, account_id = linked_accounts[0]
+    user = db.get(model, account_id)
     if user is None:
         raise HTTPException(status_code=401, detail="Kullanıcı bulunamadı.")
     return user
 
 
 def require_roles(*roles: str):
-    def role_dependency(user: Annotated[User, Depends(get_current_user)]) -> User:
+    def role_dependency(user: Annotated[AuthenticatedUser, Depends(get_current_user)]) -> AuthenticatedUser:
         if user.role not in roles:
             raise HTTPException(status_code=403, detail="Bu işlem için yetkiniz yok.")
         return user
@@ -274,21 +371,65 @@ def validate_password(password: str) -> None:
         raise HTTPException(status_code=422, detail="Şifre en az 10 karakter olmalıdır.")
 
 
-def register_user(db: Session, email: str, display_name: str, password: str, role: str) -> User:
+def find_account_by_email(db: Session, email: str) -> AuthenticatedUser | None:
+    for model in (Student, SecurityStaff):
+        user = db.scalar(select(model).where(model.email == email))
+        if user is not None:
+            return user
+    return None
+
+
+def register_user(
+    db: Session,
+    email: str,
+    display_name: str,
+    password: str,
+    role: str,
+    authorized_by_id: int | None = None,
+) -> AuthenticatedUser:
     email = normalize_email(email)
     validate_password(password)
-    if db.scalar(select(User.id).where(User.email == email)) is not None:
+    if find_account_by_email(db, email) is not None:
         raise HTTPException(status_code=409, detail="Bu e-posta adresi zaten kayıtlı.")
-    user = User(
-        email=email,
-        display_name=display_name.strip(),
-        password_hash=hash_password(password),
-        role=role,
-    )
+    values = {
+        "email": email,
+        "display_name": display_name.strip(),
+        "password_hash": hash_password(password),
+    }
+    if role == "student":
+        user = Student(**values)
+    elif role in {"security", "admin"}:
+        user = SecurityStaff(
+            **values,
+            is_admin=role == "admin",
+            authorized_by_id=authorized_by_id,
+        )
+    else:
+        raise ValueError(f"Desteklenmeyen hesap türü: {role}")
     db.add(user)
     db.commit()
     db.refresh(user)
     return user
+
+
+def resolve_faculty_id(db: Session, name: str) -> int | None:
+    if not name:
+        return None
+    faculty = db.scalar(select(Faculty).where(Faculty.name == name))
+    if faculty is None:
+        faculty = Faculty(name=name)
+        db.add(faculty)
+        db.flush()
+    return faculty.id
+
+
+def resolve_category_id(db: Session, name: str) -> int:
+    category = db.scalar(select(ItemCategory).where(ItemCategory.name == name))
+    if category is None:
+        category = ItemCategory(name=name)
+        db.add(category)
+        db.flush()
+    return category.id
 
 
 def clean_text(value: str, field: str, max_length: int, required: bool = False) -> str:
@@ -430,6 +571,7 @@ def lost_data(item: LostReport) -> dict:
         "material": item.material,
         "description": item.description,
         "faculty": item.faculty,
+        "faculty_id": item.faculty_id,
         "location": item.location,
         "lost_at": datetime_data(item.lost_at),
         "image_url": image_url(item.image_name),
@@ -447,6 +589,7 @@ def found_data(item: FoundItem) -> dict:
         "material": item.material,
         "description": item.description,
         "faculty": item.faculty,
+        "faculty_id": item.faculty_id,
         "location": item.location,
         "found_at": datetime_data(item.found_at),
         "image_url": image_url(item.image_name),
@@ -457,7 +600,7 @@ def found_data(item: FoundItem) -> dict:
 def match_data(db: Session, match: Match) -> dict:
     lost = db.get(LostReport, match.lost_report_id)
     found = db.get(FoundItem, match.found_item_id)
-    student = db.get(User, lost.owner_id)
+    student = db.get(Student, lost.owner_id)
     result = score_match(lost, found, match.visual_score)
     return {
         "id": match.id,
@@ -502,7 +645,7 @@ def claim_data(db: Session, claim: Claim, include_code: bool = False) -> dict:
     match = db.get(Match, claim.match_id)
     found = db.get(FoundItem, match.found_item_id)
     lost = db.get(LostReport, match.lost_report_id)
-    student = db.get(User, claim.student_id)
+    student = db.get(Student, claim.student_id)
     result = {
         "id": claim.id,
         "match_id": match.id,
@@ -524,8 +667,12 @@ def claim_data(db: Session, claim: Claim, include_code: bool = False) -> dict:
 @app.on_event("startup")
 def startup() -> None:
     UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+    migrate_schema(engine, Base.metadata)
     Base.metadata.create_all(bind=engine)
-    migrate_schema(engine)
+    with SessionLocal() as db:
+        for category_name in ITEM_CATEGORIES:
+            resolve_category_id(db, category_name)
+        db.commit()
     admin_email = os.getenv("ADMIN_EMAIL")
     admin_password = os.getenv("ADMIN_PASSWORD")
     if bool(admin_email) != bool(admin_password):
@@ -534,7 +681,12 @@ def startup() -> None:
         validate_password(admin_password)
         with SessionLocal() as db:
             normalized = normalize_email(admin_email)
-            if db.scalar(select(User.id).where(User.email == normalized)) is None:
+            if db.scalar(
+                select(SecurityStaff.id).where(
+                    SecurityStaff.email == normalized,
+                    SecurityStaff.is_admin.is_(True),
+                )
+            ) is None:
                 register_user(db, normalized, "Sistem Yöneticisi", admin_password, "admin")
     with SessionLocal() as db:
         refresh_matching_algorithm(db)
@@ -553,7 +705,7 @@ def register(payload: Registration, response: Response, db: Annotated[Session, D
 @app.post("/auth/login")
 def login(payload: LoginRequest, response: Response, db: Annotated[Session, Depends(get_db)]):
     email = normalize_email(payload.email)
-    user = db.scalar(select(User).where(User.email == email))
+    user = find_account_by_email(db, email)
     if user is None or not verify_password(payload.password, user.password_hash):
         raise HTTPException(status_code=401, detail="E-posta veya şifre hatalı.")
     if (payload.account_type == "student") != (user.role == "student"):
@@ -580,7 +732,7 @@ def logout(
 
 
 @app.get("/auth/me")
-def who_am_i(user: Annotated[User, Depends(get_current_user)]):
+def who_am_i(user: Annotated[AuthenticatedUser, Depends(get_current_user)]):
     return {"user": public_user(user)}
 
 
@@ -588,7 +740,7 @@ def who_am_i(user: Annotated[User, Depends(get_current_user)]):
 def update_profile(
     payload: ProfileUpdate,
     request: Request,
-    user: Annotated[User, Depends(get_current_user)],
+    user: Annotated[AuthenticatedUser, Depends(get_current_user)],
     db: Annotated[Session, Depends(get_db)],
 ):
     if not verify_password(payload.current_password, user.password_hash):
@@ -599,7 +751,7 @@ def update_profile(
         user.password_hash = hash_password(payload.new_password)
         current_token = request.cookies.get(SESSION_COOKIE)
         db.query(LoginSession).filter(
-            LoginSession.user_id == user.id,
+            session_account_column(user) == user.id,
             LoginSession.token_hash != token_digest(current_token or ""),
         ).delete(synchronize_session=False)
     db.commit()
@@ -610,21 +762,24 @@ def update_profile(
 def create_security_user(
     payload: SecurityUserCreate,
     db: Annotated[Session, Depends(get_db)],
-    _: Annotated[User, Depends(require_roles("admin"))],
+    admin: Annotated[AuthenticatedUser, Depends(require_roles("admin"))],
 ):
+    if not isinstance(admin, SecurityStaff) or not admin.is_admin:
+        raise HTTPException(status_code=403, detail="Yalnızca yönetici güvenlik hesabı oluşturabilir.")
     user = register_user(
         db,
         payload.email,
         clean_text(payload.display_name, "Ad", 120, True),
         payload.password,
         "security",
+        authorized_by_id=admin.id,
     )
     return {"user": public_user(user)}
 
 
 @app.post("/lost-reports", status_code=201)
 async def create_lost_report(
-    user: Annotated[User, Depends(require_roles("student"))],
+    user: Annotated[AuthenticatedUser, Depends(require_roles("student"))],
     db: Annotated[Session, Depends(get_db)],
     title: Annotated[str, Form()],
     category: Annotated[str, Form()],
@@ -643,14 +798,17 @@ async def create_lost_report(
     color_value = clean_text(color, "Renk", 60)
     if not color_value and image_name:
         color_value = image_similarity_service.color_name(image_name) or ""
+    faculty_value = clean_text(faculty, "Fakülte", 120)
     report = LostReport(
         owner_id=user.id,
         title=title,
         category=category,
+        category_id=resolve_category_id(db, category),
         color=color_value,
         material=clean_text(material, "Malzeme", 120),
         description=clean_text(description, "Açıklama", 1000),
-        faculty=clean_text(faculty, "Fakülte", 120),
+        faculty=faculty_value,
+        faculty_id=resolve_faculty_id(db, faculty_value),
         location=location,
         lost_at=as_utc(lost_at),
         image_name=image_name,
@@ -671,7 +829,7 @@ async def create_lost_report(
 
 @app.get("/lost-reports")
 def get_lost_reports(
-    user: Annotated[User, Depends(get_current_user)],
+    user: Annotated[AuthenticatedUser, Depends(get_current_user)],
     db: Annotated[Session, Depends(get_db)],
 ):
     query = (
@@ -687,7 +845,7 @@ def get_lost_reports(
 @app.delete("/lost-reports/{report_id}")
 def delete_lost_report(
     report_id: int,
-    user: Annotated[User, Depends(require_roles("student"))],
+    user: Annotated[AuthenticatedUser, Depends(require_roles("student"))],
     db: Annotated[Session, Depends(get_db)],
 ):
     report = db.get(LostReport, report_id)
@@ -705,7 +863,7 @@ def delete_lost_report(
 
 @app.post("/found-items", status_code=201)
 async def create_found_item(
-    user: Annotated[User, Depends(require_roles("security", "admin"))],
+    user: Annotated[AuthenticatedUser, Depends(require_roles("security", "admin"))],
     db: Annotated[Session, Depends(get_db)],
     title: Annotated[str, Form()],
     category: Annotated[str, Form()],
@@ -724,14 +882,17 @@ async def create_found_item(
     color_value = clean_text(color, "Renk", 60)
     if not color_value and image_name:
         color_value = image_similarity_service.color_name(image_name) or ""
+    faculty_value = clean_text(faculty, "Fakülte", 120)
     item = FoundItem(
         created_by=user.id,
         title=title,
         category=category,
+        category_id=resolve_category_id(db, category),
         color=color_value,
         material=clean_text(material, "Malzeme", 120),
         description=clean_text(description, "Açıklama", 1000),
-        faculty=clean_text(faculty, "Fakülte", 120),
+        faculty=faculty_value,
+        faculty_id=resolve_faculty_id(db, faculty_value),
         location=location,
         found_at=as_utc(found_at),
         image_name=image_name,
@@ -752,7 +913,7 @@ async def create_found_item(
 
 @app.get("/found-items")
 def get_found_items(
-    user: Annotated[User, Depends(get_current_user)],
+    user: Annotated[AuthenticatedUser, Depends(get_current_user)],
     db: Annotated[Session, Depends(get_db)],
     faculty: str | None = None,
     category: str | None = None,
@@ -761,10 +922,7 @@ def get_found_items(
 ):
     query = select(FoundItem).where(FoundItem.status != "DELETED").order_by(FoundItem.found_at.desc())
     if user.role == "student":
-        query = (
-            query.join(User, FoundItem.created_by == User.id)
-            .where(FoundItem.status == "ACTIVE", User.role.in_(("admin", "security")))
-        )
+        query = query.where(FoundItem.status == "ACTIVE")
     if faculty:
         query = query.where(FoundItem.faculty == faculty)
     if category:
@@ -779,7 +937,7 @@ def get_found_items(
 @app.delete("/found-items/{item_id}")
 def delete_found_item(
     item_id: int,
-    user: Annotated[User, Depends(require_roles("security", "admin"))],
+    user: Annotated[AuthenticatedUser, Depends(require_roles("security", "admin"))],
     db: Annotated[Session, Depends(get_db)],
 ):
     item = db.get(FoundItem, item_id)
@@ -797,7 +955,7 @@ def delete_found_item(
 
 @app.get("/matches")
 def get_matches(
-    user: Annotated[User, Depends(require_roles("student"))],
+    user: Annotated[AuthenticatedUser, Depends(require_roles("student"))],
     db: Annotated[Session, Depends(get_db)],
 ):
     query = (
@@ -817,7 +975,7 @@ def get_matches(
 
 @app.get("/notifications")
 def get_notifications(
-    user: Annotated[User, Depends(require_roles("student"))],
+    user: Annotated[AuthenticatedUser, Depends(require_roles("student"))],
     db: Annotated[Session, Depends(get_db)],
 ):
     query = (
@@ -838,7 +996,7 @@ def get_notifications(
 
 @app.post("/notifications/read")
 def mark_notifications_read(
-    user: Annotated[User, Depends(require_roles("student"))],
+    user: Annotated[AuthenticatedUser, Depends(require_roles("student"))],
     db: Annotated[Session, Depends(get_db)],
 ):
     notifications = db.scalars(
@@ -853,7 +1011,7 @@ def mark_notifications_read(
 
 @app.get("/matches/all")
 def get_all_matches(
-    user: Annotated[User, Depends(require_roles("security", "admin"))],
+    user: Annotated[AuthenticatedUser, Depends(require_roles("security", "admin"))],
     db: Annotated[Session, Depends(get_db)],
 ):
     query = (
@@ -871,7 +1029,7 @@ def get_all_matches(
 
 @app.get("/claims/mine")
 def get_my_claims(
-    user: Annotated[User, Depends(require_roles("student"))],
+    user: Annotated[AuthenticatedUser, Depends(require_roles("student"))],
     db: Annotated[Session, Depends(get_db)],
 ):
     claims = db.scalars(select(Claim).where(Claim.student_id == user.id).order_by(Claim.id.desc())).all()
@@ -889,7 +1047,7 @@ def new_delivery_code(db: Session) -> str:
 @app.post("/matches/{match_id}/claims", status_code=201)
 def create_claim(
     match_id: int,
-    user: Annotated[User, Depends(require_roles("student"))],
+    user: Annotated[AuthenticatedUser, Depends(require_roles("student"))],
     db: Annotated[Session, Depends(get_db)],
 ):
     match = db.get(Match, match_id)
@@ -899,7 +1057,7 @@ def create_claim(
     found = db.get(FoundItem, match.found_item_id)
     if lost.owner_id != user.id:
         raise HTTPException(status_code=403, detail="Bu eşleşme sizin ilanınıza ait değil.")
-    if match.score < MATCH_THRESHOLD:
+    if match.score < CLAIM_THRESHOLD:
         raise HTTPException(status_code=409, detail="Bu eşleşmenin puanı teslim talebi için yeterli değil.")
     if found.status != "ACTIVE" or lost.status != "OPEN":
         raise HTTPException(status_code=409, detail="Bu ilan için artık teslim talebi oluşturulamıyor.")
@@ -918,7 +1076,7 @@ def create_claim(
 @app.post("/found-items/{item_id}/claims", status_code=201)
 def create_found_item_claim(
     item_id: int,
-    user: Annotated[User, Depends(require_roles("student"))],
+    user: Annotated[AuthenticatedUser, Depends(require_roles("student"))],
     db: Annotated[Session, Depends(get_db)],
 ):
     found = db.get(FoundItem, item_id)
@@ -929,10 +1087,12 @@ def create_found_item_claim(
         owner_id=user.id,
         title=f"{found.title} için doğrudan teslim talebi"[:120],
         category=found.category,
+        category_id=found.category_id,
         color=found.color,
         material=found.material,
         description=found.description,
         faculty=found.faculty,
+        faculty_id=found.faculty_id,
         location=found.location,
         lost_at=found.found_at,
         status="CLAIM_PENDING",
@@ -963,7 +1123,7 @@ def create_found_item_claim(
 @app.post("/claims/{claim_id}/cancel")
 def cancel_claim(
     claim_id: int,
-    user: Annotated[User, Depends(require_roles("student"))],
+    user: Annotated[AuthenticatedUser, Depends(require_roles("student"))],
     db: Annotated[Session, Depends(get_db)],
 ):
     claim = db.get(Claim, claim_id)
@@ -984,7 +1144,7 @@ def cancel_claim(
 
 @app.get("/claims/pending")
 def get_pending_claims(
-    _: Annotated[User, Depends(require_roles("security", "admin"))],
+    _: Annotated[AuthenticatedUser, Depends(require_roles("security", "admin"))],
     db: Annotated[Session, Depends(get_db)],
 ):
     claims = db.scalars(select(Claim).where(Claim.status == "PENDING").order_by(Claim.created_at)).all()
@@ -994,7 +1154,7 @@ def get_pending_claims(
 @app.post("/claims/verify")
 def verify_delivery(
     payload: DeliveryVerification,
-    _: Annotated[User, Depends(require_roles("security", "admin"))],
+    _: Annotated[AuthenticatedUser, Depends(require_roles("security", "admin"))],
     db: Annotated[Session, Depends(get_db)],
 ):
     claim = db.scalar(select(Claim).where(Claim.delivery_code == payload.delivery_code.strip().upper()))
@@ -1015,7 +1175,7 @@ def verify_delivery(
 
 @app.get("/dashboard")
 def dashboard(
-    user: Annotated[User, Depends(get_current_user)],
+    user: Annotated[AuthenticatedUser, Depends(get_current_user)],
     db: Annotated[Session, Depends(get_db)],
 ):
     if user.role == "student":
@@ -1037,7 +1197,7 @@ def dashboard(
 @app.get("/images/{image_name}")
 def get_image(
     image_name: str,
-    user: Annotated[User, Depends(get_current_user)],
+    user: Annotated[AuthenticatedUser, Depends(get_current_user)],
     db: Annotated[Session, Depends(get_db)],
 ):
     if Path(image_name).name != image_name:
@@ -1060,7 +1220,7 @@ def get_image(
 async def compare_images(
     left: Annotated[UploadFile, File()],
     right: Annotated[UploadFile, File()],
-    _: Annotated[User, Depends(get_current_user)],
+    _: Annotated[AuthenticatedUser, Depends(get_current_user)],
 ):
     left_image = inspect_image(await left.read(MAX_IMAGE_BYTES + 1))
     right_image = inspect_image(await right.read(MAX_IMAGE_BYTES + 1))

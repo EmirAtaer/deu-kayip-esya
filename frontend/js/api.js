@@ -1,20 +1,18 @@
 const DATABASE_KEY = "deu-kayip-buluntu:mock-db:v1";
 const SESSION_KEY = "deu-kayip-buluntu:mock-session:v1";
 const MATCHING_VERSION = 5;
-const MATCH_THRESHOLD = 60;
+const MATCH_THRESHOLD = 40;
+const CLAIM_THRESHOLD = 60;
 
 const demoAccounts = {
   student: {
     id: "student-demo",
     email: "deniz.yilmaz@ogr.deu.edu.tr",
-    password: "DEUdemo2026!",
     name: "Deniz Yılmaz",
     role: "student",
   },
   staff: {
     id: "staff-demo",
-    username: "guvenlik",
-    password: "DEUdemo2026!",
     name: "DEÜ Güvenlik Birimi",
     role: "staff",
   },
@@ -502,22 +500,12 @@ function createCode() {
 }
 
 class MockApi {
-  async login({ role, identity, password }) {
-    const input = identity.trim();
-    if (role === "student") {
-      if (!input.toLocaleLowerCase("tr").endsWith("@ogr.deu.edu.tr")) {
-        throw new Error("Öğrenci girişi @ogr.deu.edu.tr adresiyle yapılmalıdır.");
-      }
-      if (input.toLocaleLowerCase("tr") !== demoAccounts.student.email.toLocaleLowerCase("tr") || password !== demoAccounts.student.password) {
-        throw new Error("Demo öğrenci bilgileri hatalı. Örnek giriş bilgilerini kullanın.");
-      }
-    } else if (input.toLocaleLowerCase("tr") !== demoAccounts.staff.username || password !== demoAccounts.staff.password) {
-      throw new Error("Demo güvenlik bilgileri hatalı. Örnek giriş bilgilerini kullanın.");
-    }
-    const user = db().users.find((item) => item.id === (role === "student" ? demoAccounts.student.id : demoAccounts.staff.id));
-    if (!user) throw new Error("Demo kullanıcı kaydı bulunamadı.");
-    localStorage.setItem(SESSION_KEY, user.id);
-    return user;
+  async login() {
+    throw new Error("Sunucu bağlantısı yapılandırılmadığı için giriş yapılamıyor.");
+  }
+
+  async register() {
+    throw new Error("Sunucu bağlantısı yapılandırılmadığı için kayıt yapılamıyor.");
   }
 
   async getSession() {
@@ -674,7 +662,6 @@ class MockApi {
       title: payload.title.trim(),
       category: payload.category,
       color: payload.color.trim() || imageFeatures?.dominantColor || "",
-      material: (payload.material || "").trim(),
       features: payload.features.trim(),
       faculty: payload.faculty,
       location: payload.location.trim(),
@@ -700,7 +687,6 @@ class MockApi {
       title: payload.title.trim(),
       category: payload.category,
       color: payload.color.trim() || imageFeatures?.dominantColor || "",
-      material: (payload.material || "").trim(),
       features: payload.features.trim(),
       faculty: payload.faculty,
       location: payload.location.trim(),
@@ -723,7 +709,7 @@ class MockApi {
     await refreshDemoMatches();
     const match = db().matches.find((item) => item.id === Number(matchId));
     if (!match) throw new Error("Eşleşme bulunamadı.");
-    if (match.score < MATCH_THRESHOLD) throw new Error("Bu eşleşmenin puanı teslim talebi için yeterli değil.");
+    if (match.score < CLAIM_THRESHOLD) throw new Error("Bu eşleşmenin puanı teslim talebi için yeterli değil.");
     const lost = db().lostReports.find((item) => item.id === match.lostId);
     const found = db().foundItems.find((item) => item.id === match.foundId);
     if (lost?.userId !== userId) throw new Error("Bu eşleşme size ait değil.");
@@ -933,6 +919,19 @@ class FastApiClient {
     return this.session;
   }
 
+  async register({ displayName, email, password }) {
+    const result = await this.request("/auth/register", {
+      method: "POST",
+      body: JSON.stringify({
+        display_name: displayName.trim(),
+        email: email.trim(),
+        password,
+      }),
+    });
+    this.session = mapRemoteUser(result.user);
+    return this.session;
+  }
+
   async getSession() {
     try {
       const result = await this.request("/auth/me");
@@ -1077,7 +1076,6 @@ class FastApiClient {
     form.append("title", payload.title);
     form.append("category", payload.category);
     form.append("color", payload.color || "");
-    form.append("material", payload.material || "");
     form.append("faculty", payload.faculty || "");
     form.append("location", payload.location);
     form.append(dateField, payload[dateField === "lost_at" ? "lostAt" : "foundAt"]);
@@ -1142,5 +1140,5 @@ class FastApiClient {
 
 const apiBaseUrl = document.querySelector('meta[name="deu-api-base"]')?.content.trim();
 export const api = apiBaseUrl ? new FastApiClient(apiBaseUrl) : new MockApi();
-api.mode = apiBaseUrl ? "remote" : "demo";
+api.mode = apiBaseUrl ? "remote" : "offline";
 
